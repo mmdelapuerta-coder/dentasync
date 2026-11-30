@@ -71,6 +71,7 @@ function createMemoryDb(options = {}) {
       pg_dump_status: row.pg_dump_status || null,
       encryption: row.encryption || "none",
       schedule_slot: row.schedule_slot || null,
+      recovery_stage: row.recovery_stage || null,
     };
   }
 
@@ -214,6 +215,7 @@ function createMemoryDb(options = {}) {
         encryption: params[17] || "none",
         schedule_slot: params[18] || row.schedule_slot,
         verified_at: new Date().toISOString(),
+        recovery_stage: "backup_created",
       });
       return { rows: [clone(row)] };
     }
@@ -227,6 +229,14 @@ function createMemoryDb(options = {}) {
         verification_detail: params[3],
       });
       return { rows: [clone(row)] };
+    }
+    if (text.includes("UPDATE admin_portal_backups") && text.includes("recovery_stage = $2")) {
+      const row = backups.find((item) => item.id === params[0]);
+      if (row) {
+        row.recovery_stage = params[1];
+        row.verification_detail = params[2] || row.verification_detail;
+      }
+      return { rows: row ? [clone(row)] : [] };
     }
     if (text.includes("UPDATE admin_portal_backups") && text.includes("status = 'failed'")) {
       const row = backups.find((item) => item.id === params[0]);
@@ -307,6 +317,13 @@ function createMemoryDb(options = {}) {
       const match = text.match(/FROM "([a-zA-Z0-9_]+)"/);
       const name = match?.[1];
       return { rows: [{ count: (tables[name] || []).length }] };
+    }
+    if (text.includes("FROM patient_portal_documents") ||
+        text.includes("FROM dental_procedure_authorizations") ||
+        text.includes("FROM prescription_pdfs") ||
+        text.includes("FROM prescription_signatures") ||
+        text.includes("FROM admin_portal_document_sync_jobs")) {
+      return { rows: [] };
     }
 
     throw new Error(`Unexpected test query: ${text}`);
@@ -736,7 +753,7 @@ test("scheduled backup worker runs without a browser session", async () => {
     "/api/internal/backups/run",
     createInternalBackupCronHandler({
       env,
-      runOnce: () => service.runDueScheduledBackup(new Date("2026-11-06T18:30:00.000Z")),
+      runOnce: (options) => service.runDueScheduledBackup(new Date("2026-11-06T18:30:00.000Z"), options),
     })
   );
   const server = await new Promise((resolve) => {
@@ -756,6 +773,73 @@ test("scheduled backup worker runs without a browser session", async () => {
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }
+});
+
+test("create backup packs synthetic uploads and restore drill opens them without keeping live writes", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-drill-"));
+  const previous = process.cwd();
+  process.chdir(cwd);
+  try {
+    const xray = Buffer.from([0xff, 0xd8, 0xff, 0xee, 0x11]);
+    fs.mkdirSync(path.join(cwd, "uploads", "patient-portal"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, "uploads", "patient-portal", "bitewing.jpg"), xray);
+    const db = createMemoryDb();
+    db.query = ((original) =>
+      async function patched(sql, params) {
+        if (String(sql).includes("FROM patient_portal_documents")) {
+          return { rows: [{ id: "x1", stored_name: "bitewing.jpg", byte_size: xray.length }] };
+        }
+        return original(sql, params);
+      })(db.query.bind(db));
+    const service = createBackupRecoveryService({ db, env: { BACKUP_SKIP_PG_DUMP: "true" }, notifyAdmin: async () => 0 });
+    const backup = await service.createBackup({ type: "manual", actor: { id: "admin-1" } });
+    assert.equal(backup.status, "success");
+    const parsed = gunzipJson(db.backups[0].payload);
+    assert.equal(parsed.files.embeddedFilesPresent, true);
+    assert.ok(parsed.files.included.some((file) => file.relativePath.includes("bitewing.jpg") && file.contentBase64));
+    fs.unlinkSync(path.join(cwd, "uploads", "patient-portal", "bitewing.jpg"));
+    const tested = await service.isolatedRestore({ backupId: backup.id, actor: { id: "admin-1" } });
+    assert.equal(tested.isolated, true);
+    assert.equal(tested.filesOpened, 1);
+    assert.equal(tested.schemaVersion, `dsb-${FORMAT_VERSION}`);
+    assert.equal(tested.backup.restoreVerified, true);
+    assert.equal(fs.existsSync(path.join(cwd, "uploads", "patient-portal", "bitewing.jpg")), false);
+  } finally {
+    process.chdir(previous);
+  }
+});
+
+test("missing referenced upload fails the backup instead of labeling it recoverable", async () => {
+  const db = createMemoryDb();
+  db.query = ((original) =>
+    async function patched(sql, params) {
+      if (String(sql).includes("FROM patient_portal_documents")) {
+        return { rows: [{ id: "missing", stored_name: "no-such.png", byte_size: 20 }] };
+      }
+      return original(sql, params);
+    })(db.query.bind(db));
+  const service = createBackupRecoveryService({ db, env: { BACKUP_SKIP_PG_DUMP: "true" }, notifyAdmin: async () => 0 });
+  await assert.rejects(() => service.createBackup({ type: "manual", actor: { id: "admin-1" } }), /incomplete and not fully recoverable/);
+  assert.equal(db.backups[0].status, "failed");
+});
+
+test("wrong encryption key fails clearly and is not a successful restore", async () => {
+  const db = createMemoryDb();
+  const service = createBackupRecoveryService({
+    db,
+    env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ENCRYPTION_KEY: "correct-backup-encryption-key-12" },
+    notifyAdmin: async () => 0,
+  });
+  const backup = await service.createBackup({ type: "manual", actor: { id: "admin-1" } });
+  const other = createBackupRecoveryService({
+    db,
+    env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ENCRYPTION_KEY: "incorrect-backup-encryption-key" },
+    notifyAdmin: async () => 0,
+  });
+  await assert.rejects(
+    () => other.isolatedRestore({ backupId: backup.id, actor: { id: "admin-1" } }),
+    /encrypted|valid DentaSync archive|auth/i
+  );
 });
 
 test("upload of a v1 .dsb works when pipeline_status is missing and does not restore", async () => {

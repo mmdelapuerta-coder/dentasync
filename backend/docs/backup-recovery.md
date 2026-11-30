@@ -1,0 +1,76 @@
+# Backup and recovery procedure
+
+Timezone for schedules and retention display: **Asia/Manila**.
+
+## What a complete backup contains
+
+A **.dsb** clinic backup is fully recoverable only when it includes:
+
+1. Database tables and the relationships needed to reconnect documents to patients.
+2. Original uploaded file bytes (X-rays, PDFs, prescription files, authorizations, Admin Sync scans, signatures).
+3. A file manifest with identifiers, sizes, and SHA-256 checksums.
+4. Schema/format version (`dsb-2` for this release).
+
+A **.dump** PostgreSQL backup is schema and rows only. Keep it for database recovery. It does **not** contain uploaded X-rays or PDFs. The Admin page labels that limited coverage.
+
+Older .dsb archives that stored table JSON without packed file bytes remain restorable as **database-only**. They are not file-complete recovery points.
+
+## Independent storage
+
+Recovery copies must live outside the application database and outside a temporary Render filesystem.
+
+Set:
+
+- `BACKUP_S3_BUCKET`, `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` (and endpoint/region as required), **or**
+- `BACKUP_OFFSITE_DIR` on a durable disk that is not the Render ephemeral filesystem.
+
+`BACKUP_ENCRYPTION_KEY` wraps archives. Keep it **outside** the archive. Never paste it into logs, backups of `admin_portal_backups`, or the Admin UI.
+
+Until an object is re-read and checksum-matched, the UI reports off-site as not verified.
+
+## Automatic scheduling
+
+Saved `automatic` settings and `BACKUP_EXTERNAL_SCHEDULER=true` are **not** proof that jobs run.
+
+Verified independent execution requires a host Cron Job (Render Cron) that either:
+
+```text
+cd backend
+npm run backup:scheduled
+```
+
+or `POST /api/internal/backups/run` with header `x-backup-cron-secret: $BACKUP_CRON_SECRET`.
+
+The catalog records `lastCronAt`. Recovery readiness treats the scheduler as verified only when that stamp is recent (48 hours). Missed runs, last errors, and duplicate same-day slots are tracked in settings (`lastDailyAt` / `lastWeeklyAt` / `lastMonthlyAt`). Failures notify administrators through the existing admin notification channel.
+
+Default daily time: 02:00 Asia/Manila.
+
+## Restore (disposable drill)
+
+Listing a PostgreSQL archive is **not** a restore.
+
+1. Create a .dsb backup after synthetic X-rays and PDFs exist.
+2. Run **Validate archive** (checksum/format only).
+3. Run **isolated restore test**. That restores tables in a rolled-back transaction and opens packed files in a disposable directory. Success is stored on **that archive id and schema version only**.
+4. A newer untested backup is not restore-verified because an older one passed.
+5. Production restore stays disabled until `BACKUP_ALLOW_PRODUCTION_RESTORE=true` for a supervised window. Type `RESTORE`. A safety backup must succeed first. Then restore the database and unpack uploaded files onto the configured upload directories. Confirm document-to-patient links and that files open.
+
+Corrupt archives, missing packed files, wrong encryption keys, and interrupted jobs must fail. Do not treat them as successful restores.
+
+## Migrations
+
+```text
+cd backend
+npm run migrate:admin-backups
+npm run migrate:admin-backup-offsite
+```
+
+Do not run these against production from an unattended agent.
+
+## Post-restore checks
+
+- Patient portal documents, prescription PDFs, and X-rays open for the same patient ids as the backup.
+- File checksums match the manifest.
+- Sequences and foreign keys load (PostgreSQL dump test restore covers dump archives).
+- Encryption key is present on the recovered host.
+- Off-site copy still lists the archive used for the drill.

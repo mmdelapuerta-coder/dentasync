@@ -405,9 +405,7 @@ if (require.main === module) {
     console.log("Appointment reminder SMS job scheduled (24h and 10h before confirmed visits).");
     console.log("Document sync temporary scans expire after 24 hours (server clock).");
     console.log(
-      process.env.BACKUP_EXTERNAL_SCHEDULER === "true"
-        ? "Backup scheduler: external cron is marked active (BACKUP_EXTERNAL_SCHEDULER=true)."
-        : "Backup scheduler: in-process timer only. Render Free sleep can skip jobs unless a Cron Job calls /api/internal/backups/run."
+      "Backup scheduler: in-process timer is not independent proof. Configure a Render Cron Job for npm run backup:scheduled or POST /api/internal/backups/run. Recovery readiness uses lastCronAt, not BACKUP_EXTERNAL_SCHEDULER alone."
     );
     console.log("Pending and confirmed appointments are cancelled after their scheduled clinic time if the patient has not checked in.");
     console.log("Queue entries close at 6:00 PM Asia/Manila: Waiting/Called → Cancelled (not no-show), In Treatment → dentist end-of-day review.");

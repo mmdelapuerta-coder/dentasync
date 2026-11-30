@@ -128,9 +128,14 @@ export function AdminBackupPage() {
         tone: "purple",
       },
       {
-        label: "Latest verified recovery point",
-        value: data?.latestVerifiedBackup ? formatAdminDateTime(data.latestVerifiedBackup.verifiedAt || data.latestVerifiedBackup.createdAt) : "None",
-        tone: "violet",
+        label: "Latest restore drill",
+        value: data?.recoveryReadiness?.latestRestoreDrill
+          ? formatAdminDateTime(data.recoveryReadiness.latestRestoreDrill.at)
+          : "None",
+        detail: data?.recoveryReadiness?.latestRestoreDrill
+          ? `${data.recoveryReadiness.latestRestoreDrill.backupId?.slice?.(0, 8) || data.recoveryReadiness.latestRestoreDrill.backupId} · ${data.recoveryReadiness.latestRestoreDrill.schemaVersion || "schema unknown"}`
+          : "Archive checksums are not a restore",
+        tone: data?.recoveryReadiness?.restoreVerified ? "emerald" : "amber",
       },
       {
         label: "Off-site protection",
@@ -432,7 +437,26 @@ export function AdminBackupPage() {
             <dt>Point-in-time recovery</dt>
             <dd>{data.pitr?.available ? data.pitr.window : "Unavailable on this plan"}</dd>
           </div>
+          <div>
+            <dt>File coverage</dt>
+            <dd>{data.recoveryReadiness?.fileCoverage?.label || "Unknown"}</dd>
+          </div>
+          <div>
+            <dt>Independent scheduler</dt>
+            <dd>{data.recoveryReadiness?.scheduler?.evidence || data.settings?.scheduler}</dd>
+          </div>
         </dl>
+        {data.recoveryReadiness?.blockingIssues?.length ? (
+          <ul className="admin-backup-blockers">
+            {data.recoveryReadiness.blockingIssues.map((issue) => (
+              <li key={issue}>
+                <AlertTriangle size={16} /> {issue}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">No blocking recovery-readiness issues are listed for the current catalog.</p>
+        )}
         {data.historicalFailure ? (
           <p className="inline-alert inline-alert--warning">
             <AlertTriangle size={16} /> Older failed backup from {formatAdminDateTime(data.historicalFailure.createdAt)}: {data.historicalFailure.errorDetail} {data.historicalFailure.message}
@@ -641,7 +665,9 @@ export function AdminBackupPage() {
             <div><dt>Encryption</dt><dd>{details.encryption || "none"}</dd></div>
             <div><dt>pg_dump</dt><dd>{details.pgDumpStatus || "—"}</dd></div>
             <div><dt>Tables</dt><dd>{details.tableCount} · {details.rowCount} rows</dd></div>
-            <div><dt>Files in manifest</dt><dd>{Array.isArray(details.fileManifest) ? details.fileManifest.length : 0}</dd></div>
+            <div><dt>Files in manifest</dt><dd>{Array.isArray(details.fileManifest) ? details.fileManifest.filter((item) => item?.kind !== "coverage").length : 0}</dd></div>
+            <div><dt>File coverage</dt><dd>{details.limitedFileCoverage ? "PostgreSQL data only — X-rays/PDFs not in this .dump" : details.fileCoverage?.label || "—"}</dd></div>
+            <div><dt>Restore drill</dt><dd>{details.restoreVerified ? "Passed for this archive" : "Not restore-verified"}</dd></div>
             <div><dt>Secret fields excluded</dt><dd>{Array.isArray(details.excludedFields) ? details.excludedFields.length : 0}</dd></div>
             <div><dt>Legacy vs independent</dt><dd>{details.offsiteProtected ? "Independently protected" : "Legacy database-stored (not off-site protected)"}</dd></div>
             <div><dt>Error</dt><dd>{details.errorDetail || "None"}</dd></div>

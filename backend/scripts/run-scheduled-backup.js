@@ -12,7 +12,7 @@ const { createBackupRecoveryService } = require("../services/backupRecovery");
 async function main() {
   const now = process.env.BACKUP_SCHEDULE_NOW ? new Date(process.env.BACKUP_SCHEDULE_NOW) : new Date();
   const service = createBackupRecoveryService({ db, env: process.env });
-  const result = await service.runDueScheduledBackup(now);
+  const result = await service.runDueScheduledBackup(now, { source: "cron" });
   const summary = {
     ran: Boolean(result.ran),
     slot: result.slot || null,

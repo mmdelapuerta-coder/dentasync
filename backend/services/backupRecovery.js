@@ -1,9 +1,12 @@
 "use strict";
 
 const crypto = require("crypto");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const zlib = require("zlib");
 const { notifyActiveAdmins } = require("./adminNotifications");
-const { collectUploadFiles, restoreUploadFiles, stripFileBytes } = require("./backupFiles");
+const { collectUploadFiles, restoreUploadFiles, stripFileBytes, describeFileCoverage } = require("./backupFiles");
 const { createOffsiteStore, objectPrefix } = require("./backupOffsite");
 const { tryPgDump } = require("./backupPgDump");
 const {
@@ -121,9 +124,9 @@ function normalizeSettings(value, env = process.env) {
   const caps = schedulerCapabilities(env);
   const schedulerNote = !automatic
     ? "Manual backups only. Automatic runs are not enabled."
-    : caps.reliableAutomation
-      ? "External scheduler is configured (Render Cron or BACKUP_EXTERNAL_SCHEDULER=true). Daily default is 2:00 AM Asia/Manila."
-      : "Automatic times are stored, but this host only runs them while the API process is awake. Render Free sleep skips jobs. Add a Render Cron Job to POST /api/internal/backups/run with BACKUP_CRON_SECRET to make automation independent of the web server.";
+    : caps.cronEndpointConfigured || caps.externalScheduler
+      ? "A Cron secret or BACKUP_EXTERNAL_SCHEDULER flag is present. That is not proof that jobs run. Recovery readiness uses last Cron execution evidence, not this flag."
+      : "Automatic times are stored, but this host only runs them while the API process is awake. Render Free sleep skips jobs. Add a Render Cron Job that runs `npm run backup:scheduled` or POSTs /api/internal/backups/run with BACKUP_CRON_SECRET.";
   return {
     schedule,
     automatic,
@@ -145,7 +148,7 @@ function normalizeSettings(value, env = process.env) {
     lastMonthlyAt: source.lastMonthlyAt || null,
     lastCronAt: source.lastCronAt || null,
     scheduler: schedulerNote,
-    schedulerActive: automatic && caps.reliableAutomation,
+    schedulerActive: false,
     schedulerCapabilities: caps,
   };
 }
@@ -197,7 +200,19 @@ function publicBackup(row) {
     offsiteProtected: offsiteVerified && storageClass !== "legacy_database",
     verifiedAt: row.verified_at || null,
     verificationDetail: row.verification_detail || null,
-    verificationStatus: row.verified_at ? "verified" : row.status === "success" ? "checksum_only" : "unverified",
+    verificationStatus:
+      row.recovery_stage === STAGE_RESTORED
+        ? "restore_verified"
+        : row.verified_at
+          ? "archive_checksum"
+          : row.status === "success"
+            ? "checksum_only"
+            : "unverified",
+    restoreVerified: row.recovery_stage === STAGE_RESTORED,
+    fileCoverage: describeFileCoverage({
+      included: Array.isArray(row.file_manifest) ? row.file_manifest : [],
+      omitted: Array.isArray(row.file_manifest) ? row.file_manifest.filter((file) => file?.reason) : [],
+    }),
     excludedFields: row.excluded_fields || [],
     fileManifest: row.file_manifest || [],
     pgDumpStatus: row.pg_dump_status || null,
@@ -206,6 +221,8 @@ function publicBackup(row) {
     archiveFormat: row.archive_format || (String(row.file_name || "").toLowerCase().endsWith(".dump") ? ARCHIVE_FORMAT : "dsb"),
     recoveryStage: row.recovery_stage || null,
     formatLabel: row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump") ? ".dump" : ".dsb",
+    limitedFileCoverage:
+      row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump"),
     legacyDatabaseStored: Boolean(row.payload) || storageClass === "legacy_database" || storageClass === "both",
     downloadable: row.status === "success" && Number(row.byte_size || 0) > 0,
     restorable: row.status === "success" && Number(row.byte_size || 0) > 0 && Boolean(row.checksum_sha256),
@@ -712,26 +729,42 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
       try {
         const dump = await dumpTables();
         const policy = applySecretPolicy(dump.tables, env);
-        const files = collectUploadFiles({ cwd: process.cwd() });
+        const files = await collectUploadFiles({ cwd: process.cwd(), db });
+        if (!files.complete) {
+          const detail = files.problems
+            .slice(0, 8)
+            .map((item) => `${item.relativePath || item.storedName || "file"} (${item.reason})`)
+            .join("; ");
+          throw new Error(
+            `Backup is incomplete and not fully recoverable. Referenced X-rays or PDFs could not be packed: ${detail}`
+          );
+        }
         let pgDump = { status: "skipped", reason: "not attempted" };
         try {
           pgDump = await tryPgDump(env);
         } catch (error) {
           pgDump = { status: "failed", reason: error.message };
         }
+        const fileCoverage = describeFileCoverage(files);
         const payloadObject = {
           magic: BACKUP_MAGIC,
           formatVersion: FORMAT_VERSION,
           createdAt: new Date().toISOString(),
           backupType: type,
-          app: { name: "DentaSync" },
+          app: {
+            name: "DentaSync",
+            schemaVersion: `dsb-${FORMAT_VERSION}`,
+            packageVersion: require("../package.json").version,
+          },
           tableOrder: dump.names,
           rowCounts: dump.rowCounts,
           tables: policy.tables,
           excludedFields: policy.excludedFields,
           files: {
             included: files.included,
-            omitted: files.omitted,
+            omitted: [],
+            coverage: fileCoverage.status,
+            embeddedFilesPresent: fileCoverage.embeddedFilesPresent,
           },
           pgDump: {
             status: pgDump.status,
@@ -747,15 +780,27 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
         }
         let packedInner = gzipJson(payloadObject);
         let postgresInner = packedInner;
+        let catalogHasFileBytes = true;
         if (packedInner.length > MAX_BACKUP_BYTES) {
+          if (!offsite.store) {
+            throw new Error(
+              "Backup with uploaded files exceeds the 80 MB catalog limit and independent storage is not configured. Refusing to save a database-only copy as a fully recoverable backup."
+            );
+          }
           const slimmer = {
             ...payloadObject,
-            files: { included: stripFileBytes(files.included), omitted: files.omitted },
+            files: {
+              included: stripFileBytes(files.included),
+              omitted: [],
+              coverage: "bytes_offsite_only",
+              embeddedFilesPresent: false,
+            },
             pgDump: { ...payloadObject.pgDump, sqlGzipBase64: null },
           };
           postgresInner = gzipJson(slimmer);
+          catalogHasFileBytes = false;
           if (postgresInner.length > MAX_BACKUP_BYTES) {
-            throw new Error("Backup exceeds the 80 MB storage limit.");
+            throw new Error("Backup metadata exceeds the 80 MB storage limit.");
           }
         }
         const wrappedOffsite = wrapArchive(packedInner, env);
@@ -784,6 +829,11 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
             throw error;
           }
         }
+        if (!catalogHasFileBytes && !offsiteResult.offsiteVerified && !offsiteResult.independentVerified) {
+          throw new Error(
+            "Uploaded files did not fit in the database catalog and independent storage did not verify the full archive. This is not a fully recoverable backup."
+          );
+        }
         await setPipeline(record.id, "verifying");
         const storageClass = offsiteResult.key
           ? offsite.configured
@@ -803,14 +853,27 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
           offsiteResult.key ? "both" : "legacy_database",
           offsiteResult.key,
           offsiteResult.offsiteVerified === true,
-          offsiteResult.offsiteVerified
-            ? "Off-site object re-read matched checksum."
-            : offsiteResult.independentVerified
-              ? "Independent disk copy verified. Cloud off-site is not configured."
-              : "Logical archive checksum stored in PostgreSQL only.",
+          [
+            offsiteResult.offsiteVerified
+              ? "Archive checksum: off-site object re-read matched."
+              : offsiteResult.independentVerified
+                ? "Archive checksum: independent disk copy verified. Cloud off-site is not configured."
+                : "Archive checksum stored. This is not a restore test.",
+            catalogHasFileBytes
+              ? `File coverage complete: ${files.included.length} uploaded files packed with database rows.`
+              : "File bytes live in the verified independent copy; the PostgreSQL catalog copy is metadata only.",
+          ].join(" "),
           Date.now() - started,
           JSON.stringify(policy.excludedFields),
-          JSON.stringify(stripFileBytes([...files.included, ...files.omitted])),
+          JSON.stringify([
+            {
+              kind: "coverage",
+              status: catalogHasFileBytes ? "complete" : "bytes_offsite_only",
+              embeddedFilesPresent: catalogHasFileBytes,
+              packedCount: files.included.length,
+            },
+            ...stripFileBytes(files.included),
+          ]),
           pgDump.status,
           wrappedPostgres.encryption,
           scheduleSlot,
@@ -841,7 +904,8 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
                  file_manifest = $16::jsonb,
                  pg_dump_status = $17,
                  encryption = $18,
-                 schedule_slot = $19
+                 schedule_slot = $19,
+                 recovery_stage = 'backup_created'
              WHERE id = $1
              RETURNING *`,
             successParams
@@ -873,7 +937,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
           operation: "create",
           status: "success",
           actor,
-          detail: `Stored ${dump.names.length} tables, ${dump.totalRows} rows, ${files.fileCount} files. Excluded secret fields: ${policy.excludedFields.length}.`,
+          detail: `Stored ${dump.names.length} tables, ${dump.totalRows} rows, ${files.included.length} uploaded files (coverage ${fileCoverage.status}). Excluded secret fields: ${policy.excludedFields.length}. Archive checksum is not a restore test.`,
         });
         return publicBackup(saved.rows[0]);
       } catch (error) {
@@ -979,11 +1043,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
     const latestAttempted = backups[0] || null;
     const latestCompleted = successful[0] || null;
     const latestFailed = backups.find((item) => item.status === "failed") || null;
-    const latestVerified = backups.find((item) => (
-      item.archiveFormat === ARCHIVE_FORMAT
-        ? item.recoveryStage === STAGE_RESTORED
-        : Boolean(item.verifiedAt)
-    )) || successful.find((item) => item.archiveFormat !== ARCHIVE_FORMAT) || null;
+    const latestVerified = backups.find((item) => item.recoveryStage === STAGE_RESTORED) || null;
     const activeJob = await jobIsRunning();
     for (const item of backups) {
       const running = item.status === "in_progress" || ["queued", "running", "uploading", "verifying"].includes(item.pipelineStatus);
@@ -1037,6 +1097,92 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
     }));
 
     const storageBytes = successful.reduce((sum, item) => sum + Number(item.byteSize || 0), 0);
+    const cronAt = settings.lastCronAt ? new Date(settings.lastCronAt) : null;
+    const cronFresh =
+      cronAt && !Number.isNaN(cronAt.getTime()) && Date.now() - cronAt.getTime() < 48 * 60 * 60 * 1000;
+    settings.schedulerActive = Boolean(settings.automatic && cronFresh);
+    const latestCompleteFiles = latestCompleted && !latestCompleted.limitedFileCoverage
+      ? latestCompleted.fileCoverage
+      : null;
+    const staleHours = Number(env.BACKUP_STALE_HOURS || 36);
+    const latestAgeHours = latestCompleted?.createdAt
+      ? (Date.now() - new Date(latestCompleted.createdAt).getTime()) / 3600000
+      : null;
+    const blockingIssues = [];
+    if (!latestCompleted) blockingIssues.push("No successful backup exists.");
+    if (latestCompleted?.limitedFileCoverage) {
+      blockingIssues.push("Latest completed archive is PostgreSQL-only; uploaded X-rays and PDFs are not in that file.");
+    }
+    if (latestCompleted && latestCompleteFiles?.status === "incomplete") {
+      blockingIssues.push("Latest completed archive is incomplete: referenced files were not packed.");
+    }
+    if (!verifiedOffsite) {
+      blockingIssues.push("Independent durable storage is not verified. Render disks and the application database are not a complete recovery copy.");
+    }
+    if (settings.automatic && !cronFresh) {
+      blockingIssues.push("Automatic schedule is saved, but no recent Cron execution evidence exists (NOT VERIFIED).");
+    }
+    if (!latestVerified) {
+      blockingIssues.push("No restore drill is tied to a current archive. Archive checksums are not restore verification.");
+    } else if (latestCompleted && latestVerified.id !== latestCompleted.id) {
+      blockingIssues.push(
+        `Restore verification applies only to archive ${latestVerified.id}. Newer backup ${latestCompleted.id} is not restore-verified.`
+      );
+    }
+    if (latestAgeHours != null && latestAgeHours > staleHours) {
+      blockingIssues.push(`Latest successful backup is ${Math.floor(latestAgeHours)} hours old (stale after ${staleHours} hours).`);
+    }
+
+    const recoveryReadiness = {
+      latestSuccessfulBackup: latestCompleted
+        ? {
+            id: latestCompleted.id,
+            createdAt: latestCompleted.createdAt,
+            format: latestCompleted.formatLabel,
+            schemaVersion: `dsb-${latestCompleted.formatVersion || FORMAT_VERSION}`,
+          }
+        : null,
+      fileCoverage: latestCompleted?.limitedFileCoverage
+        ? {
+            status: "database_only",
+            label: "PostgreSQL .dump — uploaded files are not included",
+            embeddedFilesPresent: false,
+          }
+        : latestCompleteFiles,
+      durableStorage: {
+        status: verifiedOffsite ? "verified" : offsite.configured ? "configured_unverified" : "not_configured",
+        independentOfDatabase: Boolean(verifiedOffsite),
+      },
+      latestRestoreDrill: latestVerified
+        ? {
+            backupId: latestVerified.id,
+            at: latestVerified.verifiedAt || lastIsolated?.created_at || null,
+            schemaVersion: `dsb-${latestVerified.formatVersion || FORMAT_VERSION}`,
+            status: latestVerified.recoveryStage,
+          }
+        : lastIsolated
+          ? {
+              backupId: lastIsolated.backup_id,
+              at: lastIsolated.created_at,
+              status: lastIsolated.status,
+              schemaVersion: null,
+            }
+          : null,
+      scheduler: {
+        timezone: "Asia/Manila",
+        automatic: settings.automatic,
+        lastCronAt: settings.lastCronAt,
+        lastScheduledAt: settings.lastScheduledAt,
+        lastScheduledError: settings.lastScheduledError,
+        next: nextScheduledDescription(settings),
+        independentRunVerified: Boolean(cronFresh),
+        evidence: cronFresh
+          ? "Cron or backup:scheduled process recorded lastCronAt within 48 hours."
+          : "NOT VERIFIED: no recent independent scheduler execution log.",
+      },
+      blockingIssues,
+      restoreVerified: Boolean(latestVerified) && latestCompleted && latestVerified.id === latestCompleted.id,
+    };
 
     return {
       status,
@@ -1073,6 +1219,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
             finishedAt: lastIsolated.finished_at,
           }
         : null,
+      recoveryReadiness,
       backups,
       settings,
       productionRestoreEnabled: productionRestoreAllowed(env),
@@ -1165,6 +1312,15 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
     if (!parsed.tables || typeof parsed.tables !== "object") {
       const error = new Error("Backup is missing table data.");
       error.status = 400;
+      throw error;
+    }
+    const omittedFiles = parsed.files?.omitted || [];
+    if (omittedFiles.length || parsed.files?.coverage === "incomplete") {
+      const error = new Error(
+        "This archive is incomplete: referenced uploaded files were not packed. Restore is blocked so it cannot be reported as successful."
+      );
+      error.status = 400;
+      error.incomplete = true;
       throw error;
     }
     if (payloadContainsSecrets({ tables: parsed.tables, excludedFields: parsed.excludedFields }, options.env || env)) {
@@ -1533,22 +1689,51 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
           patient_portal_appointments: applied.verified.patient_portal_appointments ?? null,
         };
         const files = restoreUploadFiles(parsed.files?.included || [], { cwd: process.cwd(), dryRun: true });
+        const coverage = describeFileCoverage(parsed.files || {});
+        if (coverage.status === "database_only" && (parsed.files?.included || []).length) {
+          throw new Error(
+            "Isolated restore cannot verify uploaded files because this archive has no packed file bytes (database-only / older limited coverage)."
+          );
+        }
+        const drillDir = fs.mkdtempSync(path.join(os.tmpdir(), "dentasync-restore-drill-"));
+        const written = restoreUploadFiles(parsed.files?.included || [], { cwd: drillDir, dryRun: false });
+        const unopened = written.filter((file) => !file.opened);
+        if (unopened.length) {
+          throw new Error(`Restored files could not be opened: ${unopened.map((file) => file.relativePath).join(", ")}`);
+        }
+        fs.rmSync(drillDir, { recursive: true, force: true });
         await client.query("ROLLBACK");
+        await db.query(
+          `UPDATE admin_portal_backups
+           SET recovery_stage = $2,
+               verification_detail = $3
+           WHERE id = $1`,
+          [
+            row.id,
+            STAGE_RESTORED,
+            `Restore drill passed for archive ${row.id} (schema ${parsed.app?.schemaVersion || `dsb-${parsed.formatVersion}`}). ${written.length} files opened. This result applies only to this archive.`,
+          ]
+        ).catch((error) => {
+          if (error?.code !== "42703") throw error;
+        });
         await recordOperation({
           backupId: row.id,
           operation: "isolated_restore",
           status: "success",
           actor,
-          detail: `Isolated restore rolled back after verifying ${applied.restoreNames.length} tables and ${files.length} files.`,
+          detail: `Isolated restore rolled back after verifying ${applied.restoreNames.length} tables and opening ${written.length} files for archive ${row.id} / ${parsed.app?.schemaVersion || `dsb-${parsed.formatVersion}`}.`,
         });
         return {
           isolated: true,
           productionTouched: false,
-          backup: publicBackup(row),
+          backup: publicBackup({ ...row, recovery_stage: STAGE_RESTORED }),
           restoredTables: applied.restoreNames,
           verifiedRowCounts: applied.verified,
           sampleCounts: sample,
           filesChecked: files.length,
+          filesOpened: written.length,
+          archiveId: row.id,
+          schemaVersion: parsed.app?.schemaVersion || `dsb-${parsed.formatVersion}`,
         };
       } catch (error) {
         await client.query("ROLLBACK").catch(() => {});
@@ -1843,11 +2028,16 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
     return dueSlots(settings, now).length > 0;
   }
 
-  async function runDueScheduledBackup(now = new Date()) {
+  async function runDueScheduledBackup(now = new Date(), options = {}) {
     const settings = await loadSettings();
+    const source = options.source || "process";
+    const stamp = new Date(now).toISOString();
+    if (source === "cron") {
+      await saveSettings({ ...settings, lastCronAt: stamp });
+    }
     const due = dueSlots(settings, now);
     if (!due.length) {
-      return { ran: false, settings, due };
+      return { ran: false, settings, due, source };
     }
     const slot = due[0];
     try {
@@ -1857,23 +2047,29 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
         notes: `Scheduled ${slot} backup`,
         scheduleSlot: slot,
       });
-      const stamp = new Date().toISOString();
       await saveSettings({
         ...settings,
+        lastCronAt: source === "cron" ? stamp : settings.lastCronAt,
         lastScheduledAt: stamp,
         lastScheduledError: null,
         lastDailyAt: slot === "daily" ? stamp : settings.lastDailyAt,
         lastWeeklyAt: slot === "weekly" ? stamp : settings.lastWeeklyAt,
         lastMonthlyAt: slot === "monthly" ? stamp : settings.lastMonthlyAt,
       });
-      return { ran: true, backup, slot };
+      return { ran: true, backup, slot, source };
     } catch (error) {
       await saveSettings({
         ...settings,
-        lastScheduledAt: new Date().toISOString(),
+        lastCronAt: source === "cron" ? stamp : settings.lastCronAt,
+        lastScheduledAt: stamp,
         lastScheduledError: error.message,
       });
-      return { ran: false, error: error.message, slot };
+      await alertAdmins(
+        "Scheduled backup failed",
+        `The ${slot} Asia/Manila backup did not complete. This is not a successful recovery point.`,
+        null
+      );
+      return { ran: false, error: error.message, slot, source };
     }
   }
 
@@ -1913,7 +2109,7 @@ function createInternalBackupCronHandler({ runOnce, env = process.env }) {
       return res.status(401).json({ message: "Unauthorized backup scheduler." });
     }
     try {
-      const result = await runOnce();
+      const result = await runOnce({ source: "cron" });
       return res.json({
         message: result.ran ? "Scheduled backup ran." : "No backup was due.",
         ran: result.ran,

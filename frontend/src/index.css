@@ -7292,7 +7292,28 @@ body.is-queue-display .staff-mobile-nav {
 .admin-status--verifying,
 .admin-status--checksum_only { color: #3974ad; background: #eaf3ff; }
 .admin-status--verified,
+.admin-status--restore_verified,
 .admin-status--completed { color: var(--emerald); background: var(--emerald-wash); }
+.admin-status--archive_checksum { color: #3974ad; background: #eaf3ff; }
+.admin-backup-blockers {
+  list-style: none;
+  margin: 0.9rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+}
+.admin-backup-blockers li {
+  display: flex;
+  gap: 0.45rem;
+  align-items: flex-start;
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  border-radius: 12px;
+  background: var(--amber-wash);
+  color: var(--text-strong);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
 .admin-backup-settings label,
 .admin-backup-details div {
   display: grid;
