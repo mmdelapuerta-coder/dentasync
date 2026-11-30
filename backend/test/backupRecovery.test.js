@@ -313,6 +313,12 @@ function createMemoryDb(options = {}) {
       tables[name] = JSON.parse(params[0]);
       return { rows: [] };
     }
+    if (text.includes("pg_get_serial_sequence")) {
+      return { rows: [] };
+    }
+    if (text.includes("setval(")) {
+      return { rows: [] };
+    }
     if (text.includes("COUNT(*)::int AS count FROM")) {
       const match = text.match(/FROM "([a-zA-Z0-9_]+)"/);
       const name = match?.[1];

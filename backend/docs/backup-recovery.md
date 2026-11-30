@@ -43,7 +43,7 @@ or `POST /api/internal/backups/run` with header `x-backup-cron-secret: $BACKUP_C
 
 The catalog records `lastCronAt`. Recovery readiness treats the scheduler as verified only when that stamp is recent (48 hours). Missed runs, last errors, and duplicate same-day slots are tracked in settings (`lastDailyAt` / `lastWeeklyAt` / `lastMonthlyAt`). Failures notify administrators through the existing admin notification channel.
 
-Default daily time: 02:00 Asia/Manila.
+Default daily time: 02:00 Asia/Manila. On the 1st of the month, monthly is a separate slot from daily. Same-slot duplicate protection is per Manila date, not per clock timestamp.
 
 ## Restore (disposable drill)
 
@@ -71,6 +71,6 @@ Do not run these against production from an unattended agent.
 
 - Patient portal documents, prescription PDFs, and X-rays open for the same patient ids as the backup.
 - File checksums match the manifest.
-- Sequences and foreign keys load (PostgreSQL dump test restore covers dump archives).
+- Sequences and foreign keys load. A .dsb restore now advances owned SERIAL/IDENTITY sequences to `MAX(column)` after inserting rows so later inserts do not collide. PostgreSQL dump test restore still uses `pg_restore` for dump archives.
 - Encryption key is present on the recovered host.
 - Off-site copy still lists the archive used for the drill.

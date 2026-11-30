@@ -59,6 +59,31 @@ function quoteIdent(name) {
   return `"${value.replace(/"/g, '""')}"`;
 }
 
+async function resetOwnedSequences(client, tableNames) {
+  for (const name of tableNames) {
+    const qualified = `public.${name}`;
+    const seqs = await client.query(
+      `SELECT a.attname AS column_name,
+              pg_get_serial_sequence($1, a.attname) AS seq
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public'
+         AND c.relname = $2
+         AND a.attnum > 0
+         AND NOT a.attisdropped`,
+      [qualified, name]
+    );
+    for (const row of seqs.rows) {
+      if (!row.seq) continue;
+      await client.query(
+        `SELECT setval($1::regclass, COALESCE((SELECT MAX(${quoteIdent(row.column_name)}) FROM ${quoteIdent(name)}), 1), true)`,
+        [row.seq]
+      );
+    }
+  }
+}
+
 function gzipJson(value) {
   return zlib.gzipSync(Buffer.from(JSON.stringify(value), "utf8"));
 }
@@ -1424,6 +1449,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
         [JSON.stringify(rows)]
       );
     }
+    await resetOwnedSequences(client, restoreNames);
     const verified = {};
     for (const name of restoreNames) {
       const count = await client.query(`SELECT COUNT(*)::int AS count FROM ${quoteIdent(name)}`);
