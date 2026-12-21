@@ -17,6 +17,8 @@ Older .dsb archives that stored table JSON without packed file bytes remain rest
 
 If the API host is missing referenced X-rays or PDFs (common on Render’s ephemeral disk), **Create .dsb** still stores the database and marks coverage **incomplete**. That archive is not a full file recovery. Production restore of an incomplete archive stays blocked. Isolated restore can still drill table data.
 
+Downloading a `.dsb` from Admin saves a **ZIP** (`README.txt`, `MANIFEST.json`, `archive.dsb.gz`). Windows Explorer can open the ZIP. Restore still uses Backup & Recovery; do not open `archive.dsb.gz` in Word or Photos. Older gzip-only `.dsb` files remain restorable.
+
 ## Independent storage
 
 Recovery copies must live outside the application database and outside a temporary Render filesystem.

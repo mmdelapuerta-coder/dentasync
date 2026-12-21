@@ -666,7 +666,19 @@ export function AdminBackupPage() {
             <div><dt>pg_dump</dt><dd>{details.pgDumpStatus || "—"}</dd></div>
             <div><dt>Tables</dt><dd>{details.tableCount} · {details.rowCount} rows</dd></div>
             <div><dt>Files in manifest</dt><dd>{Array.isArray(details.fileManifest) ? details.fileManifest.filter((item) => item?.kind !== "coverage").length : 0}</dd></div>
-            <div><dt>File coverage</dt><dd>{details.limitedFileCoverage ? "PostgreSQL data only — X-rays/PDFs not in this .dump" : details.fileCoverage?.label || "—"}</dd></div>
+            <div><dt>File coverage</dt><dd>{details.fileCoverage?.label || (details.limitedFileCoverage ? "Limited — X-rays/PDFs are not fully packed" : "—")}</dd></div>
+            {Array.isArray(details.fileManifest) && details.fileManifest.some((item) => item?.reason) ? (
+              <div>
+                <dt>Missing packed files</dt>
+                <dd>
+                  {details.fileManifest
+                    .filter((item) => item?.reason)
+                    .map((item) => item.relativePath || item.storedName)
+                    .filter(Boolean)
+                    .join("; ") || "—"}
+                </dd>
+              </div>
+            ) : null}
             <div><dt>Restore drill</dt><dd>{details.restoreVerified ? "Passed for this archive" : "Not restore-verified"}</dd></div>
             <div><dt>Secret fields excluded</dt><dd>{Array.isArray(details.excludedFields) ? details.excludedFields.length : 0}</dd></div>
             <div><dt>Legacy vs independent</dt><dd>{details.offsiteProtected ? "Independently protected" : "Legacy database-stored (not off-site protected)"}</dd></div>

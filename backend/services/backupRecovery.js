@@ -26,6 +26,7 @@ const {
   journalFromStaged,
   stagedFromJournal,
 } = require("./backupRestorePaths");
+const { innerArchiveBuffer, packReadableBackupZip, looksLikeZip } = require("./backupReadableZip");
 const { createOffsiteStore, objectPrefix } = require("./backupOffsite");
 const { tryPgDump } = require("./backupPgDump");
 const {
@@ -1427,6 +1428,7 @@ function createBackupRecoveryService({
     } catch (error) {
       if (error.status) throw error;
     }
+    inner = innerArchiveBuffer(inner);
     let parsed;
     try {
       parsed = gunzipJson(inner);
@@ -1479,6 +1481,25 @@ function createBackupRecoveryService({
     const error = new Error("Backup file is empty or missing.");
     error.status = 400;
     throw error;
+  }
+
+  function prepareDownload(row, payload) {
+    if (rowIsDump(row) || looksLikeZip(payload)) {
+      return {
+        buffer: payload,
+        fileName: String(row.file_name || "dentasync-backup.dump"),
+        contentType: "application/octet-stream",
+      };
+    }
+    const zip = packReadableBackupZip(payload, publicBackup(row));
+    const base = String(row.file_name || "dentasync-backup.dsb")
+      .replace(/\.dsb$/i, "")
+      .replace(/\.zip$/i, "");
+    return {
+      buffer: zip,
+      fileName: `${base}.zip`,
+      contentType: "application/zip",
+    };
   }
 
   async function listIndependentBackups() {
@@ -2372,6 +2393,7 @@ function createBackupRecoveryService({
     deleteBackup,
     transferLegacyBackup,
     loadArchiveBuffer,
+    prepareDownload,
     listIndependentBackups,
     loadIndependentArchive,
     scheduleIsDue,

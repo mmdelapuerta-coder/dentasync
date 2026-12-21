@@ -42,11 +42,11 @@ function attachAdminBackupRoutes(router, { db }) {
     limits: { fileSize: MAX_BACKUP_BYTES, files: 1 },
     fileFilter(_req, file, cb) {
       const name = String(file.originalname || "").toLowerCase();
-      if (name.endsWith(".dsb") || name.endsWith(".json.gz") || name.endsWith(".gz")) {
+      if (name.endsWith(".dsb") || name.endsWith(".zip") || name.endsWith(".json.gz") || name.endsWith(".gz")) {
         cb(null, true);
         return;
       }
-      cb(new Error("Upload a .dsb DentaSync backup file."));
+      cb(new Error("Upload a .dsb or .zip DentaSync backup file."));
     },
   });
 
@@ -181,6 +181,7 @@ function attachAdminBackupRoutes(router, { db }) {
         return res.status(400).json({ message: "Only a completed backup can be downloaded." });
       }
       const payload = await backups.loadArchiveBuffer(row);
+      const download = backups.prepareDownload(row, payload);
       await audit(db, req, {
         action: "download_backup",
         targetType: "backup",
@@ -189,14 +190,14 @@ function attachAdminBackupRoutes(router, { db }) {
         result: "success",
         detail: "Administrator downloaded a backup archive.",
       });
-      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader("Content-Type", download.contentType);
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="${String(row.file_name || "dentasync-backup.dsb").replace(/"/g, "")}"`
+        `attachment; filename="${String(download.fileName).replace(/"/g, "")}"`
       );
       res.setHeader("Cache-Control", "no-store");
-      return res.send(payload);
+      return res.send(download.buffer);
     } catch (error) {
       return sendServiceError(res, error, "Unable to download backup.");
     }
