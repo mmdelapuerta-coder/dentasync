@@ -22,6 +22,19 @@ const {
   FORMAT_VERSION,
 } = require("../services/backupRecovery");
 const { createS3CompatMock } = require("../services/s3CompatMock");
+const { restoreJournalPath, readRestoreJournal } = require("../services/backupRestorePaths");
+
+function sequenceNext(entry) {
+  if (!entry) return null;
+  return entry.is_called ? Number(entry.last_value) + 1 : Number(entry.last_value);
+}
+
+function assertPathInside(root, target) {
+  const relative = path.relative(path.resolve(root), path.resolve(target));
+  assert.notEqual(relative, "");
+  assert.equal(relative.startsWith(".."), false);
+  assert.equal(path.isAbsolute(relative), false);
+}
 
 function createMemoryDb(options = {}) {
   const tables = {
@@ -43,6 +56,7 @@ function createMemoryDb(options = {}) {
   const locks = new Set();
   const sequences = options.sequences || {};
   let snapshot = null;
+  let sequenceSnapshot = null;
 
   function clone(value) {
     if (Buffer.isBuffer(value)) return Buffer.from(value);
@@ -91,6 +105,7 @@ function createMemoryDb(options = {}) {
     }
     if (text.trim() === "BEGIN") {
       snapshot = clone(tables);
+      sequenceSnapshot = clone(sequences);
       return { rows: [] };
     }
     if (text.trim() === "ROLLBACK") {
@@ -99,10 +114,19 @@ function createMemoryDb(options = {}) {
         Object.assign(tables, snapshot);
         snapshot = null;
       }
+      if (sequenceSnapshot) {
+        for (const key of Object.keys(sequences)) delete sequences[key];
+        Object.assign(sequences, sequenceSnapshot);
+        sequenceSnapshot = null;
+      }
       return { rows: [] };
     }
     if (text.trim() === "COMMIT") {
       snapshot = null;
+      sequenceSnapshot = null;
+      return { rows: [] };
+    }
+    if (text.includes("LOCK TABLE")) {
       return { rows: [] };
     }
     if (text.includes("FROM pg_class")) {
@@ -318,14 +342,16 @@ function createMemoryDb(options = {}) {
       if (!seq) return { rows: [] };
       return { rows: [{ column_name: seq.column || "id", seq: seq.seq }] };
     }
-    if (text.includes("setval(")) {
-      const seqName = params[0];
-      const entry = Object.values(sequences).find((item) => item.seq === seqName);
-      if (entry) {
-        entry.last_value = Number(params[1]);
-        entry.is_called = params.length > 2 ? Boolean(params[2]) : true;
+    if (text.includes("ALTER SEQUENCE") && text.includes("RESTART WITH")) {
+      const quoted = [...text.matchAll(/"([a-zA-Z0-9_]+)"/g)].map((match) => match[1]);
+      const seqName = quoted.length >= 2 ? `${quoted[0]}.${quoted[1]}` : quoted[0];
+      const restart = Number(text.match(/RESTART WITH (\d+)/)?.[1]);
+      const entry = Object.values(sequences).find((item) => item.seq === seqName || item.seq.endsWith(`.${seqName}`));
+      if (entry && Number.isFinite(restart)) {
+        entry.last_value = restart;
+        entry.is_called = false;
       }
-      return { rows: [{ setval: params[1] }] };
+      return { rows: [] };
     }
     if (text.includes("last_value") && text.includes("is_called")) {
       const quoted = [...text.matchAll(/"([a-zA-Z0-9_]+)"/g)].map((match) => match[1]);
@@ -1009,7 +1035,141 @@ test("restored tables advance sequences without rewinding excluded tables", asyn
   assert.equal(restored.restored, true);
   assert.equal(db.tables.appointments[0].id, 9);
   assert.equal(db.tables.kept_items[0].id, 50);
-  assert.equal(db.sequences.appointments.last_value, 9);
-  assert.equal(db.sequences.appointments.is_called, true);
+  assert.equal(sequenceNext(db.sequences.appointments), 10);
   assert.equal(db.sequences.kept_items.last_value, 50);
+  assert.equal(db.sequences.kept_items.is_called, true);
+});
+
+test("database failure after sequence handling does not promote staged files", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-db-fail-"));
+  const previous = process.cwd();
+  process.chdir(cwd);
+  try {
+    const body = Buffer.from("%PDF-1.4 db-fail\n%%EOF\n");
+    fs.mkdirSync(path.join(cwd, "uploads", "prescriptions"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf"), body);
+    const db = createMemoryDb();
+    db.query = ((original) =>
+      async function patched(sql, params) {
+        if (String(sql).includes("FROM prescription_pdfs")) {
+          return { rows: [{ id: "pdf-1", stored_name: "rx.pdf", byte_size: body.length }] };
+        }
+        return original(sql, params);
+      })(db.query.bind(db));
+    const backup = await createBackupRecoveryService({
+      db,
+      env: { BACKUP_SKIP_PG_DUMP: "true" },
+      notifyAdmin: async () => 0,
+    }).createBackup({ type: "manual", actor: { id: "admin-1" } });
+    fs.unlinkSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf"));
+    db.tables.users = [{ id: "live", email: "live@example.test" }];
+    const failing = createBackupRecoveryService({
+      db,
+      env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ALLOW_PRODUCTION_RESTORE: "true" },
+      notifyAdmin: async () => 0,
+      testHooks: {
+        async afterSequences() {
+          throw new Error("forced database failure after sequences");
+        },
+      },
+    });
+    await assert.rejects(
+      () =>
+        failing.restoreBackup({
+          backupId: backup.id,
+          confirmation: "RESTORE",
+          actor: { id: "admin-1" },
+          mode: "production",
+          createSafety: false,
+        }),
+      /forced database failure after sequences/
+    );
+    assert.equal(db.tables.users[0].id, "live");
+    assert.equal(fs.existsSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf")), false);
+    assert.equal(readRestoreJournal(restoreJournalPath(backup.id, cwd)), null);
+    const leftovers = fs.existsSync(path.join(cwd, "uploads"))
+      ? fs.readdirSync(path.join(cwd, "uploads"), { recursive: true }).map((item) => String(item))
+      : [];
+    assert.equal(leftovers.some((item) => item.includes("dsb-staging")), false);
+    assert.equal(db.operations.at(-1).status, "failed");
+    assert.equal(db.operations.at(-1).operation, "restore");
+  } finally {
+    process.chdir(previous);
+  }
+});
+
+test("file promotion failure after commit is recoverable and not marked complete", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-file-fail-"));
+  const previous = process.cwd();
+  process.chdir(cwd);
+  try {
+    const body = Buffer.from("%PDF-1.4 file-fail\n%%EOF\n");
+    fs.mkdirSync(path.join(cwd, "uploads", "prescriptions"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf"), body);
+    const db = createMemoryDb();
+    db.query = ((original) =>
+      async function patched(sql, params) {
+        if (String(sql).includes("FROM prescription_pdfs")) {
+          return { rows: [{ id: "pdf-1", stored_name: "rx.pdf", byte_size: body.length }] };
+        }
+        return original(sql, params);
+      })(db.query.bind(db));
+    const backup = await createBackupRecoveryService({
+      db,
+      env: { BACKUP_SKIP_PG_DUMP: "true" },
+      notifyAdmin: async () => 0,
+    }).createBackup({ type: "manual", actor: { id: "admin-1" } });
+    fs.unlinkSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf"));
+    db.tables.users = [{ id: "changed", email: "changed@example.test" }];
+    const failing = createBackupRecoveryService({
+      db,
+      env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ALLOW_PRODUCTION_RESTORE: "true" },
+      notifyAdmin: async () => 0,
+      testHooks: {
+        async beforeFilePromote() {
+          throw new Error("forced file promotion failure");
+        },
+      },
+    });
+    await assert.rejects(
+      () =>
+        failing.restoreBackup({
+          backupId: backup.id,
+          confirmation: "RESTORE",
+          actor: { id: "admin-1" },
+          mode: "production",
+          createSafety: false,
+        }),
+      /forced file promotion failure/
+    );
+    assert.equal(db.tables.users[0].id, "p1");
+    assert.equal(fs.existsSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf")), false);
+    const journal = readRestoreJournal(restoreJournalPath(backup.id, cwd));
+    assert.equal(journal.phase, "db_committed");
+    assert.equal(db.backups.find((item) => item.id === backup.id).recovery_stage, "restore_files_pending");
+    assert.equal(db.operations.at(-1).status, "failed");
+    for (const file of journal.files) {
+      assertPathInside(path.join(cwd, "uploads"), file.tmp || file.dest);
+      if (file.tmp) assert.equal(fs.existsSync(file.tmp), true);
+    }
+    const retry = await createBackupRecoveryService({
+      db,
+      env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ALLOW_PRODUCTION_RESTORE: "true" },
+      notifyAdmin: async () => 0,
+    }).restoreBackup({
+      backupId: backup.id,
+      confirmation: "RESTORE",
+      actor: { id: "admin-1" },
+      mode: "production",
+      createSafety: false,
+    });
+    assert.equal(retry.restored, true);
+    assert.equal(retry.resumed, true);
+    assert.equal(fs.existsSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf")), true);
+    assert.equal(readRestoreJournal(restoreJournalPath(backup.id, cwd)), null);
+    assert.equal(db.operations.at(-1).status, "success");
+    assert.equal(db.backups.find((item) => item.id === backup.id).recovery_stage, "production_restored");
+  } finally {
+    process.chdir(previous);
+  }
 });

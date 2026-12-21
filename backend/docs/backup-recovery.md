@@ -64,7 +64,7 @@ Packed `.dsb` file members must stay under these upload roots (relative to the r
 - `uploads/admin-document-sync`
 - `uploads/medical-documents`
 
-Absolute paths, drive letters, UNC paths, `..` traversal, duplicate destinations, and symlink escapes are rejected. The complete manifest and checksums are checked before any database restore or file write. File bytes are staged, then promoted only after the database restore commits. Invalid archives abort without writing unrelated files.
+Absolute paths, drive letters, UNC paths, `..` traversal, duplicate destinations, and symlink escapes are rejected. The complete manifest and checksums are checked before any database restore or file write. File bytes are staged under the allowed upload roots, then promoted only after the database restore commits. A durable journal under `uploads/.dsb-restore` records staged paths. If promotion fails after the database commit, the restore is recorded as failed with recovery stage `restore_files_pending`; retrying the same archive resumes file promotion without truncating again. The restore is not reported complete until both the database commit and file promotion succeed. Invalid archives abort without writing unrelated files.
 
 Corrupt archives, missing packed files, wrong encryption keys, and interrupted jobs must fail. Do not treat them as successful restores.
 
@@ -84,6 +84,6 @@ Passing local tests does not mean production recovery is ready. Live Cron, off-s
 
 - Patient portal documents, prescription PDFs, and X-rays open for the same patient ids as the backup.
 - File checksums match the manifest.
-- Sequences and foreign keys load. A `.dsb` restore advances owned SERIAL/IDENTITY sequences only for tables whose rows were restored, using `GREATEST(current next value, restored MAX + 1)` so an existing sequence is not rewound. Empty restored tables leave the next insert at a valid ID (`1` after `TRUNCATE RESTART IDENTITY`). `setval()` is not transaction-safe; restore snapshots sequence state and reapplies the snapshot after `ROLLBACK`. PostgreSQL dump test restore still uses `pg_restore` for dump archives.
+- Sequences and foreign keys load. A `.dsb` restore takes `ACCESS EXCLUSIVE` locks on tables whose data is restored, then advances only those tables' owned SERIAL/IDENTITY sequences with transactional `ALTER SEQUENCE ... RESTART WITH`. The next value is `GREATEST(current next value, restored MAX + 1)` so an existing sequence is not rewound. Empty restored tables leave the next insert at a valid ID (`1` after `TRUNCATE RESTART IDENTITY` unless the sequence was already ahead). Excluded tables keep their rows and sequence state. `setval()` is not used. Concurrent inserts into restored tables wait on the table lock until the database transaction commits; the session advisory restore lock does not block ordinary application inserts after that commit, including during file promotion. PostgreSQL dump test restore still uses `pg_restore` for dump archives.
 - Encryption key is present on the recovered host.
 - Off-site copy still lists the archive used for the drill.

@@ -220,6 +220,62 @@ function validatePackedRestoreManifest(files, { roots } = {}) {
   return prepared;
 }
 
+function safeBackupId(backupId) {
+  const cleaned = String(backupId || "").replace(/[^a-zA-Z0-9._-]/g, "_");
+  if (!cleaned) throw restorePathError("Archive path rejected (empty or malformed path).");
+  return cleaned.slice(0, 80);
+}
+
+function restoreJournalPath(backupId, cwd = process.cwd()) {
+  const dir = path.resolve(cwd, "uploads", ".dsb-restore");
+  return path.join(dir, `${safeBackupId(backupId)}.journal.json`);
+}
+
+function writeRestoreJournal(file, state) {
+  if (!file) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state));
+  fs.renameSync(tmp, file);
+}
+
+function readRestoreJournal(file) {
+  if (!file || !fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function deleteRestoreJournal(file) {
+  try {
+    if (file && fs.existsSync(file)) fs.unlinkSync(file);
+  } catch {
+    /* journal cleanup is best-effort */
+  }
+}
+
+function journalFromStaged(backupId, staged, phase) {
+  return {
+    version: 1,
+    backupId,
+    phase,
+    files: (staged || []).map((item) => ({
+      tmp: item.tmp || null,
+      dest: item.dest,
+      rootAbs: item.rootAbs,
+      relativePath: item.relativePath,
+      sha256: item.sha256 || null,
+      promoted: Boolean(item.promoted),
+    })),
+  };
+}
+
+function stagedFromJournal(journal) {
+  return (journal?.files || []).map((item) => ({ ...item }));
+}
+
 function abortStagedRestoreFiles(staged) {
   for (const item of staged || []) {
     try {
@@ -230,19 +286,47 @@ function abortStagedRestoreFiles(staged) {
   }
 }
 
-function commitStagedRestoreFiles(staged) {
+function destAlreadyPromoted(item) {
+  if (!item?.dest || !fs.existsSync(item.dest)) return false;
+  const existing = fs.lstatSync(item.dest);
+  if (existing.isSymbolicLink() || existing.isDirectory()) return false;
+  if (item.sha256) {
+    const digest = crypto.createHash("sha256").update(fs.readFileSync(item.dest)).digest("hex");
+    return digest === String(item.sha256).toLowerCase();
+  }
+  return true;
+}
+
+function commitStagedRestoreFiles(staged, { journalFile, backupId, phase = "db_committed" } = {}) {
   for (const item of staged || []) {
     assertNoSymlinkEscape(item.dest, item.rootAbs);
+    if (item.promoted || destAlreadyPromoted(item)) {
+      if (item.tmp && fs.existsSync(item.tmp)) {
+        try {
+          fs.unlinkSync(item.tmp);
+        } catch {
+          /* leftover staging cleanup is best-effort */
+        }
+      }
+      item.tmp = null;
+      item.promoted = true;
+      if (journalFile) writeRestoreJournal(journalFile, journalFromStaged(backupId, staged, phase));
+      continue;
+    }
+    if (!item.tmp || !fs.existsSync(item.tmp)) {
+      throw new Error(`Staged restore file is missing for ${item.relativePath || item.dest}.`);
+    }
     if (fs.existsSync(item.dest)) {
       const existing = fs.lstatSync(item.dest);
       if (existing.isSymbolicLink() || existing.isDirectory()) {
-        abortStagedRestoreFiles(staged);
         throw restorePathError("Archive path rejected (symlink escape).");
       }
       fs.unlinkSync(item.dest);
     }
     fs.renameSync(item.tmp, item.dest);
     item.tmp = null;
+    item.promoted = true;
+    if (journalFile) writeRestoreJournal(journalFile, journalFromStaged(backupId, staged, phase));
   }
 }
 
@@ -273,7 +357,14 @@ function stageRestoreUploadFiles(files, { cwd, roots, dryRun = false } = {}) {
         } finally {
           fs.closeSync(fd);
         }
-        staged.push({ tmp, dest: resolved.dest, rootAbs: resolved.rootAbs, relativePath: item.relativePath });
+        staged.push({
+          tmp,
+          dest: resolved.dest,
+          rootAbs: resolved.rootAbs,
+          relativePath: item.relativePath,
+          sha256: item.sha256 || null,
+          promoted: false,
+        });
       }
       restored.push({
         relativePath: item.relativePath,
@@ -317,4 +408,10 @@ module.exports = {
   abortStagedRestoreFiles,
   restoreUploadFiles,
   isInsideResolved,
+  restoreJournalPath,
+  writeRestoreJournal,
+  readRestoreJournal,
+  deleteRestoreJournal,
+  journalFromStaged,
+  stagedFromJournal,
 };

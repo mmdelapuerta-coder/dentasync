@@ -17,6 +17,14 @@ const {
   abortStagedRestoreFiles,
   DEFAULT_ROOTS,
 } = require("./backupFiles");
+const {
+  restoreJournalPath,
+  writeRestoreJournal,
+  readRestoreJournal,
+  deleteRestoreJournal,
+  journalFromStaged,
+  stagedFromJournal,
+} = require("./backupRestorePaths");
 const { createOffsiteStore, objectPrefix } = require("./backupOffsite");
 const { tryPgDump } = require("./backupPgDump");
 const {
@@ -42,6 +50,8 @@ const FORMAT_VERSION = 2;
 const SUPPORTED_FORMATS = new Set([1, 2]);
 const BACKUP_LOCK = 87412001;
 const RESTORE_LOCK = 87412002;
+const RESTORE_FILES_PENDING = "restore_files_pending";
+const RESTORE_PRODUCTION_DONE = "production_restored";
 const MAX_BACKUP_BYTES = 80 * 1024 * 1024;
 const EXCLUDED_TABLES = new Set(["admin_portal_backups"]);
 const ENVELOPE = Buffer.from("DSBENC1");
@@ -101,32 +111,17 @@ async function listOwnedSequences(client, tableNames) {
   return owned;
 }
 
-async function snapshotOwnedSequences(client, tableNames) {
-  const owned = await listOwnedSequences(client, tableNames);
-  const snapshot = [];
-  for (const item of owned) {
-    const state = await client.query(
-      `SELECT last_value, is_called FROM ${quoteQualifiedRelation(item.seq)}`
-    );
-    snapshot.push({
-      table: item.table,
-      column: item.column,
-      seq: item.seq,
-      lastValue: Number(state.rows[0].last_value),
-      isCalled: Boolean(state.rows[0].is_called),
-    });
+function sequenceRestartValue(desiredNext) {
+  const value = Number(desiredNext);
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error("Invalid sequence restart value during restore.");
   }
-  return snapshot;
+  return value;
 }
 
-async function restoreSequenceSnapshots(client, snapshot) {
-  for (const item of snapshot || []) {
-    await client.query(`SELECT setval($1::regclass, $2::bigint, $3::boolean)`, [
-      item.seq,
-      item.lastValue,
-      item.isCalled,
-    ]);
-  }
+async function lockRestoredTables(client, tableNames) {
+  if (!tableNames?.length) return;
+  await client.query(`LOCK TABLE ${tableNames.map(quoteIdent).join(", ")} IN ACCESS EXCLUSIVE MODE`);
 }
 
 async function advanceRestoredSequences(client, tableNames) {
@@ -142,14 +137,16 @@ async function advanceRestoredSequences(client, tableNames) {
     const lastValue = Number(current.rows[0].last_value);
     const isCalled = Boolean(current.rows[0].is_called);
     const currentNext = isCalled ? lastValue + 1 : lastValue;
+    let desiredNext;
     if (restoredMax == null) {
-      if (currentNext > 1) continue;
-      await client.query(`SELECT setval($1::regclass, 1, false)`, [item.seq]);
-      continue;
+      if (currentNext >= 1) continue;
+      desiredNext = 1;
+    } else {
+      desiredNext = Math.max(currentNext, restoredMax + 1);
+      if (desiredNext === currentNext) continue;
     }
-    const desiredNext = restoredMax + 1;
-    if (currentNext >= desiredNext) continue;
-    await client.query(`SELECT setval($1::regclass, $2::bigint, true)`, [item.seq, restoredMax]);
+    const restart = sequenceRestartValue(desiredNext);
+    await client.query(`ALTER SEQUENCE ${quoteQualifiedRelation(item.seq)} RESTART WITH ${restart}`);
   }
 }
 
@@ -1520,8 +1517,10 @@ function createBackupRecoveryService({
 
   async function applyParsedTables(client, parsed) {
     const currentTables = new Set(await listPublicTables());
-    const restoreNames = (parsed.tableOrder || Object.keys(parsed.tables)).filter((name) => currentTables.has(name));
-    const sequenceSnapshot = await snapshotOwnedSequences(client, restoreNames);
+    const restoreNames = (parsed.tableOrder || Object.keys(parsed.tables)).filter(
+      (name) => currentTables.has(name) && !EXCLUDED_TABLES.has(name)
+    );
+    await lockRestoredTables(client, restoreNames);
     if (restoreNames.length) {
       await client.query(`TRUNCATE ${restoreNames.map(quoteIdent).join(", ")} RESTART IDENTITY CASCADE`);
     }
@@ -1536,14 +1535,41 @@ function createBackupRecoveryService({
     }
     await advanceRestoredSequences(client, restoreNames);
     if (typeof testHooks.afterSequences === "function") {
-      await testHooks.afterSequences({ client, restoreNames, sequenceSnapshot });
+      await testHooks.afterSequences({ client, restoreNames });
     }
     const verified = {};
     for (const name of restoreNames) {
       const count = await client.query(`SELECT COUNT(*)::int AS count FROM ${quoteIdent(name)}`);
       verified[name] = count.rows[0].count;
     }
-    return { restoreNames, verified, sequenceSnapshot };
+    return { restoreNames, verified };
+  }
+
+  async function setRestoreRecoveryStage(backupId, stage, detail) {
+    try {
+      await db.query(
+        `UPDATE admin_portal_backups
+         SET recovery_stage = $2,
+             verification_detail = $3
+         WHERE id = $1`,
+        [backupId, stage, detail || null]
+      );
+    } catch (error) {
+      if (error?.code !== "42703") throw error;
+    }
+  }
+
+  async function promoteRestoredFiles({ backupId, staged, journalFile, resume = false }) {
+    if (typeof testHooks.beforeFilePromote === "function") {
+      await testHooks.beforeFilePromote({ backupId, staged, journalFile, resume });
+    }
+    if (!staged.length) {
+      deleteRestoreJournal(journalFile);
+      return;
+    }
+    writeRestoreJournal(journalFile, journalFromStaged(backupId, staged, "db_committed"));
+    commitStagedRestoreFiles(staged, { journalFile, backupId, phase: "db_committed" });
+    deleteRestoreJournal(journalFile);
   }
 
   async function validatePostgresDump({ row, buffer, actor }) {
@@ -1800,13 +1826,11 @@ function createBackupRecoveryService({
       const files = restoreUploadFiles(parsed.files?.included || [], { cwd: process.cwd(), dryRun: true });
       const client = typeof db.connect === "function" ? await db.connect() : db;
       const shouldRelease = client !== db;
-      let sequenceSnapshot = [];
       let drillDir = null;
       try {
         await client.query("BEGIN");
         await client.query("SET LOCAL session_replication_role = replica");
         const applied = await applyParsedTables(client, parsed);
-        sequenceSnapshot = applied.sequenceSnapshot || [];
         const sample = {
           users: applied.verified.users ?? null,
           clinic_patient_records: applied.verified.clinic_patient_records ?? null,
@@ -1822,7 +1846,6 @@ function createBackupRecoveryService({
         fs.rmSync(drillDir, { recursive: true, force: true });
         drillDir = null;
         await client.query("ROLLBACK");
-        await restoreSequenceSnapshots(client, sequenceSnapshot);
         await db.query(
           `UPDATE admin_portal_backups
            SET recovery_stage = $2,
@@ -1857,7 +1880,6 @@ function createBackupRecoveryService({
         };
       } catch (error) {
         await client.query("ROLLBACK").catch(() => {});
-        await restoreSequenceSnapshots(client, sequenceSnapshot).catch(() => {});
         if (drillDir) {
           fs.rmSync(drillDir, { recursive: true, force: true });
         }
@@ -1919,6 +1941,59 @@ function createBackupRecoveryService({
       }
       const parsed = parseAndValidatePayload(await loadArchiveBuffer(row), row.checksum_sha256);
       validatePackedRestoreManifest(parsed.files?.included || [], { roots: DEFAULT_ROOTS });
+      const cwd = process.cwd();
+      const journalFile = restoreJournalPath(row.id, cwd);
+      const existingJournal = readRestoreJournal(journalFile);
+      if (existingJournal?.phase === "files_staged") {
+        abortStagedRestoreFiles(stagedFromJournal(existingJournal));
+        deleteRestoreJournal(journalFile);
+      }
+      if (existingJournal?.phase === "db_committed" && String(existingJournal.backupId) === String(row.id)) {
+        try {
+          await setRestoreRecoveryStage(
+            row.id,
+            RESTORE_FILES_PENDING,
+            "Database restore already committed. File promotion is incomplete and can be retried."
+          );
+          await promoteRestoredFiles({
+            backupId: row.id,
+            staged: stagedFromJournal(existingJournal),
+            journalFile,
+            resume: true,
+          });
+          await setRestoreRecoveryStage(
+            row.id,
+            RESTORE_PRODUCTION_DONE,
+            `Production restore completed after retrying file promotion for archive ${row.id}.`
+          );
+          await recordOperation({
+            backupId: row.id,
+            operation: "restore",
+            status: "success",
+            actor,
+            detail: "Resumed file promotion after a previous restore left files pending.",
+          });
+          return {
+            restored: true,
+            resumed: true,
+            backup: publicBackup({ ...row, recovery_stage: RESTORE_PRODUCTION_DONE }),
+            safetyBackup: null,
+            verifiedRowCounts: {},
+            restoredTables: [],
+          };
+        } catch (error) {
+          await recordOperation({
+            backupId: row.id,
+            operation: "restore",
+            status: "failed",
+            actor,
+            detail: error.message,
+          });
+          error.status = error.status || 500;
+          throw error;
+        }
+      }
+
       let safety = null;
       if (createSafety) {
         try {
@@ -1943,28 +2018,48 @@ function createBackupRecoveryService({
 
       const client = typeof db.connect === "function" ? await db.connect() : db;
       const shouldRelease = client !== db;
-      let sequenceSnapshot = [];
       let stagedFiles = [];
+      let dbCommitted = false;
       try {
         const staged = stageRestoreUploadFiles(parsed.files?.included || [], {
-          cwd: process.cwd(),
+          cwd,
           roots: DEFAULT_ROOTS,
           dryRun: false,
         });
         stagedFiles = staged.staged;
+        if (stagedFiles.length) {
+          writeRestoreJournal(journalFile, journalFromStaged(row.id, stagedFiles, "files_staged"));
+        }
         await client.query("BEGIN");
         await client.query("SET LOCAL session_replication_role = replica");
         const applied = await applyParsedTables(client, parsed);
-        sequenceSnapshot = applied.sequenceSnapshot || [];
-        await client.query("COMMIT");
-        try {
-          commitStagedRestoreFiles(stagedFiles);
-          stagedFiles = [];
-        } catch (fileError) {
-          await restoreSequenceSnapshots(client, sequenceSnapshot).catch(() => {});
-          abortStagedRestoreFiles(stagedFiles);
-          throw fileError;
+        if (typeof testHooks.beforeCommit === "function") {
+          await testHooks.beforeCommit({ client, applied });
         }
+        await client.query("COMMIT");
+        dbCommitted = true;
+        if (stagedFiles.length) {
+          writeRestoreJournal(journalFile, journalFromStaged(row.id, stagedFiles, "db_committed"));
+          await setRestoreRecoveryStage(
+            row.id,
+            RESTORE_FILES_PENDING,
+            "Database restore committed. File promotion is not finished."
+          );
+          await promoteRestoredFiles({
+            backupId: row.id,
+            staged: stagedFiles,
+            journalFile,
+            resume: false,
+          });
+          stagedFiles = [];
+        } else {
+          deleteRestoreJournal(journalFile);
+        }
+        await setRestoreRecoveryStage(
+          row.id,
+          RESTORE_PRODUCTION_DONE,
+          `Production restore completed for archive ${row.id}.`
+        );
         await recordOperation({
           backupId: row.id,
           operation: "restore",
@@ -1974,15 +2069,19 @@ function createBackupRecoveryService({
         });
         return {
           restored: true,
-          backup: publicBackup(row),
+          backup: publicBackup({ ...row, recovery_stage: RESTORE_PRODUCTION_DONE }),
           safetyBackup: safety,
           verifiedRowCounts: applied.verified,
           restoredTables: applied.restoreNames,
         };
       } catch (error) {
-        await client.query("ROLLBACK").catch(() => {});
-        await restoreSequenceSnapshots(client, sequenceSnapshot).catch(() => {});
-        abortStagedRestoreFiles(stagedFiles);
+        if (!dbCommitted) {
+          await client.query("ROLLBACK").catch(() => {});
+          abortStagedRestoreFiles(stagedFiles);
+          deleteRestoreJournal(journalFile);
+        } else {
+          writeRestoreJournal(journalFile, journalFromStaged(row.id, stagedFiles, "db_committed"));
+        }
         await recordOperation({
           backupId: row.id,
           operation: "restore",
@@ -1990,7 +2089,7 @@ function createBackupRecoveryService({
           actor,
           detail: error.message,
         });
-        error.status = 500;
+        error.status = error.status || 500;
         throw error;
       } finally {
         if (shouldRelease) client.release();
@@ -2314,7 +2413,7 @@ module.exports = {
   createBackupScheduleJob,
   createInternalBackupCronHandler,
   productionRestoreAllowed,
-  snapshotOwnedSequences,
-  restoreSequenceSnapshots,
   advanceRestoredSequences,
+  RESTORE_FILES_PENDING,
+  RESTORE_PRODUCTION_DONE,
 };

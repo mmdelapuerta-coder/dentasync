@@ -25,6 +25,18 @@ function adminPool() {
   });
 }
 
+async function postgresReady() {
+  const pool = adminPool();
+  try {
+    await pool.query("SELECT 1");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await pool.end().catch(() => {});
+  }
+}
+
 function wrapDb(pool) {
   async function withSearchPath(work) {
     const client = await pool.connect();
@@ -45,7 +57,11 @@ function wrapDb(pool) {
   };
 }
 
-test("legacy backup catalog can be upgraded and accept a v1 upload without restoring", { skip: !enabled }, async () => {
+test("legacy backup catalog can be upgraded and accept a v1 upload without restoring", { skip: !enabled }, async (t) => {
+  if (!(await postgresReady())) {
+    t.skip("Local PostgreSQL is not available.");
+    return;
+  }
   const pool = adminPool();
   const db = wrapDb(pool);
 
