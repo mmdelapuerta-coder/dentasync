@@ -15,6 +15,8 @@ A **.dump** PostgreSQL backup is schema and rows only. Keep it for database reco
 
 Older .dsb archives that stored table JSON without packed file bytes remain restorable as **database-only**. They are not file-complete recovery points.
 
+If the API host is missing referenced X-rays or PDFs (common on Render’s ephemeral disk), **Create .dsb** still stores the database and marks coverage **incomplete**. That archive is not a full file recovery. Production restore of an incomplete archive stays blocked. Isolated restore can still drill table data.
+
 ## Independent storage
 
 Recovery copies must live outside the application database and outside a temporary Render filesystem.

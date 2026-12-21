@@ -98,6 +98,26 @@ function rootByName(name, roots = DEFAULT_ROOTS) {
   return roots.find((root) => root.name === name) || null;
 }
 
+function resolveBackupFilesCwd(env = process.env, fallback = process.cwd()) {
+  const configured = env.DENTASYNC_UPLOAD_ROOT || env.UPLOADS_DIR;
+  if (configured && String(configured).trim()) {
+    return path.resolve(String(configured).trim());
+  }
+  const candidates = [fallback, path.join(fallback, "backend"), path.join(__dirname, "..")];
+  for (const dir of candidates) {
+    if (!dir) continue;
+    const uploads = path.join(dir, "uploads");
+    if (
+      fs.existsSync(path.join(uploads, "patient-portal")) ||
+      fs.existsSync(path.join(uploads, "prescriptions")) ||
+      fs.existsSync(path.join(uploads, "medical-documents"))
+    ) {
+      return path.resolve(dir);
+    }
+  }
+  return path.resolve(fallback);
+}
+
 async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_ROOTS } = {}) {
   const referenced = [];
   if (!db || typeof db.query !== "function") return referenced;
@@ -327,7 +347,7 @@ function describeFileCoverage(files = {}) {
             ? "File bytes verified in independent storage; catalog copy is metadata"
             : marker.status === "database_only"
               ? "Database records only — uploaded file bytes were not stored in this archive"
-              : "Incomplete — missing or unreadable files",
+              : "Incomplete — database stored; uploaded X-rays or PDFs were missing and not packed",
       embeddedFilesPresent: Boolean(marker.embeddedFilesPresent),
       packedCount: marker.packedCount ?? included.length,
       omittedCount: omitted.length,
@@ -338,7 +358,7 @@ function describeFileCoverage(files = {}) {
   if (omitted.length) {
     return {
       status: "incomplete",
-      label: "Incomplete — missing or unreadable files",
+      label: "Incomplete — database stored; uploaded X-rays or PDFs were missing and not packed",
       embeddedFilesPresent: blobsPresent,
       packedCount: packed.length,
       omittedCount: omitted.length,
@@ -375,4 +395,5 @@ module.exports = {
   stripFileBytes,
   describeFileCoverage,
   hashFile,
+  resolveBackupFilesCwd,
 };

@@ -140,7 +140,10 @@ function attachAdminBackupRoutes(router, { db }) {
         detail: `Manual backup stored (${backup.byteSize} bytes).`,
       });
       return res.status(201).json({
-        message: "Backup created successfully.",
+        message:
+          backup.fileCoverage?.status === "incomplete"
+            ? "Database backup saved. Uploaded X-rays and PDFs were missing on this server and were not packed. This is not a full file recovery."
+            : "Backup created successfully.",
         backup,
       });
     } catch (error) {

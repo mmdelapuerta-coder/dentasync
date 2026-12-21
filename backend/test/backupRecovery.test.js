@@ -870,7 +870,7 @@ test("create backup packs synthetic uploads and restore drill opens them without
   }
 });
 
-test("missing referenced upload fails the backup instead of labeling it recoverable", async () => {
+test("missing referenced upload stores a database backup that is not a full file recovery", async () => {
   const db = createMemoryDb();
   db.query = ((original) =>
     async function patched(sql, params) {
@@ -880,8 +880,43 @@ test("missing referenced upload fails the backup instead of labeling it recovera
       return original(sql, params);
     })(db.query.bind(db));
   const service = createBackupRecoveryService({ db, env: { BACKUP_SKIP_PG_DUMP: "true" }, notifyAdmin: async () => 0 });
-  await assert.rejects(() => service.createBackup({ type: "manual", actor: { id: "admin-1" } }), /incomplete and not fully recoverable/);
-  assert.equal(db.backups[0].status, "failed");
+  const backup = await service.createBackup({ type: "manual", actor: { id: "admin-1" } });
+  assert.equal(backup.status, "success");
+  assert.equal(backup.limitedFileCoverage, true);
+  assert.equal(backup.fileCoverage.status, "incomplete");
+  assert.match(backup.fileCoverage.label, /not packed/i);
+  const parsed = gunzipJson(db.backups[0].payload);
+  assert.equal(parsed.files.coverage, "incomplete");
+  assert.ok(parsed.files.omitted.length >= 1);
+  await assert.rejects(
+    () =>
+      service.restoreBackup({
+        backupId: backup.id,
+        confirmation: "RESTORE",
+        actor: { id: "admin-1" },
+        mode: "production",
+      }),
+    /incomplete|Production restore is disabled/
+  );
+  const enabled = createBackupRecoveryService({
+    db,
+    env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ALLOW_PRODUCTION_RESTORE: "true" },
+    notifyAdmin: async () => 0,
+  });
+  await assert.rejects(
+    () =>
+      enabled.restoreBackup({
+        backupId: backup.id,
+        confirmation: "RESTORE",
+        actor: { id: "admin-1" },
+        mode: "production",
+        createSafety: false,
+      }),
+    /incomplete/
+  );
+  const tested = await service.isolatedRestore({ backupId: backup.id, actor: { id: "admin-1" } });
+  assert.equal(tested.isolated, true);
+  assert.equal(tested.filesOpened, 0);
 });
 
 test("wrong encryption key fails clearly and is not a successful restore", async () => {

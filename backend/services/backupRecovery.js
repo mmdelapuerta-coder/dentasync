@@ -16,6 +16,7 @@ const {
   commitStagedRestoreFiles,
   abortStagedRestoreFiles,
   DEFAULT_ROOTS,
+  resolveBackupFilesCwd,
 } = require("./backupFiles");
 const {
   restoreJournalPath,
@@ -264,6 +265,19 @@ function publicBackup(row) {
   const pipeline = row.pipeline_status || (row.status === "success" ? "completed" : row.status === "failed" ? "failed" : row.status);
   const storageClass = row.storage_class || "legacy_database";
   const offsiteVerified = row.offsite_verified === true || row.offsite_verified === "t";
+  const isDump = row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump");
+  const fileCoverage = isDump
+    ? {
+        status: "database_only",
+        label: "PostgreSQL .dump — uploaded X-rays and PDFs are not included",
+        embeddedFilesPresent: false,
+        packedCount: 0,
+        omittedCount: 0,
+      }
+    : describeFileCoverage({
+        included: Array.isArray(row.file_manifest) ? row.file_manifest : [],
+        omitted: Array.isArray(row.file_manifest) ? row.file_manifest.filter((file) => file?.reason) : [],
+      });
   return {
     id: row.id,
     backupType: row.backup_type,
@@ -300,19 +314,7 @@ function publicBackup(row) {
             ? "checksum_only"
             : "unverified",
     restoreVerified: row.recovery_stage === STAGE_RESTORED,
-    fileCoverage:
-      row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump")
-        ? {
-            status: "database_only",
-            label: "PostgreSQL .dump — uploaded X-rays and PDFs are not included",
-            embeddedFilesPresent: false,
-            packedCount: 0,
-            omittedCount: 0,
-          }
-        : describeFileCoverage({
-            included: Array.isArray(row.file_manifest) ? row.file_manifest : [],
-            omitted: Array.isArray(row.file_manifest) ? row.file_manifest.filter((file) => file?.reason) : [],
-          }),
+    fileCoverage,
     excludedFields: row.excluded_fields || [],
     fileManifest: row.file_manifest || [],
     pgDumpStatus: row.pg_dump_status || null,
@@ -320,9 +322,8 @@ function publicBackup(row) {
     scheduleSlot: row.schedule_slot || null,
     archiveFormat: row.archive_format || (String(row.file_name || "").toLowerCase().endsWith(".dump") ? ARCHIVE_FORMAT : "dsb"),
     recoveryStage: row.recovery_stage || null,
-    formatLabel: row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump") ? ".dump" : ".dsb",
-    limitedFileCoverage:
-      row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump"),
+    formatLabel: isDump ? ".dump" : ".dsb",
+    limitedFileCoverage: isDump || fileCoverage.status === "incomplete" || fileCoverage.status === "database_only",
     legacyDatabaseStored: Boolean(row.payload) || storageClass === "legacy_database" || storageClass === "both",
     downloadable: row.status === "success" && Number(row.byte_size || 0) > 0,
     restorable: row.status === "success" && Number(row.byte_size || 0) > 0 && Boolean(row.checksum_sha256),
@@ -834,16 +835,7 @@ function createBackupRecoveryService({
       try {
         const dump = await dumpTables();
         const policy = applySecretPolicy(dump.tables, env);
-        const files = await collectUploadFiles({ cwd: process.cwd(), db });
-        if (!files.complete) {
-          const detail = files.problems
-            .slice(0, 8)
-            .map((item) => `${item.relativePath || item.storedName || "file"} (${item.reason})`)
-            .join("; ");
-          throw new Error(
-            `Backup is incomplete and not fully recoverable. Referenced X-rays or PDFs could not be packed: ${detail}`
-          );
-        }
+        const files = await collectUploadFiles({ cwd: resolveBackupFilesCwd(env), db });
         let pgDump = { status: "skipped", reason: "not attempted" };
         try {
           pgDump = await tryPgDump(env);
@@ -867,7 +859,7 @@ function createBackupRecoveryService({
           excludedFields: policy.excludedFields,
           files: {
             included: files.included,
-            omitted: [],
+            omitted: stripFileBytes(files.omitted || files.problems || []),
             coverage: fileCoverage.status,
             embeddedFilesPresent: fileCoverage.embeddedFilesPresent,
           },
@@ -887,17 +879,35 @@ function createBackupRecoveryService({
         let postgresInner = packedInner;
         let catalogHasFileBytes = true;
         if (packedInner.length > MAX_BACKUP_BYTES) {
-          if (!offsite.store) {
+          if (!offsite.store && files.complete) {
             throw new Error(
               "Backup with uploaded files exceeds the 80 MB catalog limit and independent storage is not configured. Refusing to save a database-only copy as a fully recoverable backup."
             );
           }
+          if (!offsite.store && !files.complete) {
+            const slimmer = {
+              ...payloadObject,
+              files: {
+                included: stripFileBytes(files.included),
+                omitted: stripFileBytes(files.omitted || files.problems || []),
+                coverage: "incomplete",
+                embeddedFilesPresent: false,
+              },
+              pgDump: { ...payloadObject.pgDump, sqlGzipBase64: null },
+            };
+            postgresInner = gzipJson(slimmer);
+            catalogHasFileBytes = false;
+            packedInner = postgresInner;
+            if (postgresInner.length > MAX_BACKUP_BYTES) {
+              throw new Error("Backup metadata exceeds the 80 MB storage limit.");
+            }
+          } else if (offsite.store) {
           const slimmer = {
             ...payloadObject,
             files: {
               included: stripFileBytes(files.included),
-              omitted: [],
-              coverage: "bytes_offsite_only",
+              omitted: stripFileBytes(files.omitted || files.problems || []),
+              coverage: files.complete ? "bytes_offsite_only" : "incomplete",
               embeddedFilesPresent: false,
             },
             pgDump: { ...payloadObject.pgDump, sqlGzipBase64: null },
@@ -906,6 +916,7 @@ function createBackupRecoveryService({
           catalogHasFileBytes = false;
           if (postgresInner.length > MAX_BACKUP_BYTES) {
             throw new Error("Backup metadata exceeds the 80 MB storage limit.");
+          }
           }
         }
         const wrappedOffsite = wrapArchive(packedInner, env);
@@ -934,7 +945,12 @@ function createBackupRecoveryService({
             throw error;
           }
         }
-        if (!catalogHasFileBytes && !offsiteResult.offsiteVerified && !offsiteResult.independentVerified) {
+        if (
+          !catalogHasFileBytes &&
+          files.complete &&
+          !offsiteResult.offsiteVerified &&
+          !offsiteResult.independentVerified
+        ) {
           throw new Error(
             "Uploaded files did not fit in the database catalog and independent storage did not verify the full archive. This is not a fully recoverable backup."
           );
@@ -964,20 +980,24 @@ function createBackupRecoveryService({
               : offsiteResult.independentVerified
                 ? "Archive checksum: independent disk copy verified. Cloud off-site is not configured."
                 : "Archive checksum stored. This is not a restore test.",
-            catalogHasFileBytes
+            catalogHasFileBytes && files.complete
               ? `File coverage complete: ${files.included.length} uploaded files packed with database rows.`
-              : "File bytes live in the verified independent copy; the PostgreSQL catalog copy is metadata only.",
+              : files.complete
+                ? "File bytes live in the verified independent copy; the PostgreSQL catalog copy is metadata only."
+                : `Database packed. ${files.problems.length} referenced X-rays or PDFs were missing on this host and were not packed. This is not a full file recovery.`,
           ].join(" "),
           Date.now() - started,
           JSON.stringify(policy.excludedFields),
           JSON.stringify([
             {
               kind: "coverage",
-              status: catalogHasFileBytes ? "complete" : "bytes_offsite_only",
-              embeddedFilesPresent: catalogHasFileBytes,
+              status: files.complete ? (catalogHasFileBytes ? "complete" : "bytes_offsite_only") : "incomplete",
+              embeddedFilesPresent: Boolean(catalogHasFileBytes && files.complete),
               packedCount: files.included.length,
+              omittedCount: (files.problems || []).length,
             },
             ...stripFileBytes(files.included),
+            ...stripFileBytes(files.omitted || files.problems || []),
           ]),
           pgDump.status,
           wrappedPostgres.encryption,
@@ -1042,7 +1062,9 @@ function createBackupRecoveryService({
           operation: "create",
           status: "success",
           actor,
-          detail: `Stored ${dump.names.length} tables, ${dump.totalRows} rows, ${files.included.length} uploaded files (coverage ${fileCoverage.status}). Excluded secret fields: ${policy.excludedFields.length}. Archive checksum is not a restore test.`,
+          detail: files.complete
+            ? `Stored ${dump.names.length} tables, ${dump.totalRows} rows, ${files.included.length} uploaded files (coverage ${fileCoverage.status}). Excluded secret fields: ${policy.excludedFields.length}. Archive checksum is not a restore test.`
+            : `Stored ${dump.names.length} tables and ${dump.totalRows} rows. ${files.problems.length} referenced uploads were missing and not packed. Coverage ${fileCoverage.status}. Not a full file recovery.`,
         });
         return publicBackup(saved.rows[0]);
       } catch (error) {
@@ -1216,7 +1238,11 @@ function createBackupRecoveryService({
     const blockingIssues = [];
     if (!latestCompleted) blockingIssues.push("No successful backup exists.");
     if (latestCompleted?.limitedFileCoverage) {
-      blockingIssues.push("Latest completed archive is PostgreSQL-only; uploaded X-rays and PDFs are not in that file.");
+      blockingIssues.push(
+        latestCompleted.formatLabel === ".dump"
+          ? "Latest completed archive is PostgreSQL-only; uploaded X-rays and PDFs are not in that file."
+          : "Latest completed archive does not include all referenced X-rays or PDFs. It is not a full file recovery."
+      );
     }
     if (latestCompleted && latestCompleteFiles?.status === "incomplete") {
       blockingIssues.push("Latest completed archive is incomplete: referenced files were not packed.");
@@ -1420,9 +1446,10 @@ function createBackupRecoveryService({
       throw error;
     }
     const omittedFiles = parsed.files?.omitted || [];
-    if (omittedFiles.length || parsed.files?.coverage === "incomplete") {
+    parsed.incompleteFiles = Boolean(omittedFiles.length || parsed.files?.coverage === "incomplete");
+    if (parsed.incompleteFiles && !options.allowIncompleteFiles) {
       const error = new Error(
-        "This archive is incomplete: referenced uploaded files were not packed. Restore is blocked so it cannot be reported as successful."
+        "This archive is incomplete: referenced uploaded files were not packed. Production restore is blocked so it cannot be reported as a full file recovery."
       );
       error.status = 400;
       error.incomplete = true;
@@ -1815,15 +1842,24 @@ function createBackupRecoveryService({
         error.status = 400;
         throw error;
       }
-      const parsed = parseAndValidatePayload(await loadArchiveBuffer(row), row.checksum_sha256);
-      validatePackedRestoreManifest(parsed.files?.included || [], { roots: DEFAULT_ROOTS });
+      const parsed = parseAndValidatePayload(await loadArchiveBuffer(row), row.checksum_sha256, {
+        allowIncompleteFiles: true,
+      });
+      const packedFiles = (parsed.files?.included || []).filter((file) => file?.contentBase64 && file?.kind !== "coverage");
+      validatePackedRestoreManifest(packedFiles, { roots: DEFAULT_ROOTS });
       const coverage = describeFileCoverage(parsed.files || {});
-      if (coverage.status === "database_only" && (parsed.files?.included || []).length) {
+      if (
+        !parsed.incompleteFiles &&
+        coverage.status === "database_only" &&
+        (parsed.files?.included || []).length
+      ) {
         throw new Error(
           "Isolated restore cannot verify uploaded files because this archive has no packed file bytes (database-only / older limited coverage)."
         );
       }
-      const files = restoreUploadFiles(parsed.files?.included || [], { cwd: process.cwd(), dryRun: true });
+      const files = packedFiles.length
+        ? restoreUploadFiles(packedFiles, { cwd: process.cwd(), dryRun: true })
+        : [];
       const client = typeof db.connect === "function" ? await db.connect() : db;
       const shouldRelease = client !== db;
       let drillDir = null;
@@ -1838,7 +1874,9 @@ function createBackupRecoveryService({
           patient_portal_appointments: applied.verified.patient_portal_appointments ?? null,
         };
         drillDir = fs.mkdtempSync(path.join(os.tmpdir(), "dentasync-restore-drill-"));
-        const written = restoreUploadFiles(parsed.files?.included || [], { cwd: drillDir, dryRun: false });
+        const written = packedFiles.length
+          ? restoreUploadFiles(packedFiles, { cwd: drillDir, dryRun: false })
+          : [];
         const unopened = written.filter((file) => !file.opened);
         if (unopened.length) {
           throw new Error(`Restored files could not be opened: ${unopened.map((file) => file.relativePath).join(", ")}`);
