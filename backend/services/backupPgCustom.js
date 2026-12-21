@@ -442,6 +442,8 @@ module.exports = {
   STAGE_VALIDATED,
   STAGE_RESTORED,
   liveDatabaseName,
+  connectionArgs,
+  toolEnv,
   assertSeparateDatabase,
   safeToolError,
   describeBackupTools,

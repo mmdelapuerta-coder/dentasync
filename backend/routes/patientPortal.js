@@ -8,6 +8,7 @@ const patientData = require("../services/patientData");
 const express = require("express");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
+const { rememberFromFile } = require("../services/clinicUploadBlobs");
 const { accessTokenPayload, updatePasswordHash } = require("../services/sessionRevocation");
 const { linkClinicalRecordsToUser, listTreatmentsForVisit } = require("../services/clinicalPatients");
 const {
@@ -2165,6 +2166,14 @@ function createPatientPortalRouter({
     }
   });
 
+  function rememberPatientUpload(file) {
+    if (!file?.path || !file?.filename) return;
+    rememberFromFile(db, {
+      relativePath: `uploads/patient-portal/${file.filename}`,
+      filePath: file.path,
+    }).catch(() => {});
+  }
+
   router.post("/uploads/hmo-authorization", upload.single("file"), async (req, res) => {
     try {
       medicalDocuments.validateMedicalUpload(req.file);
@@ -2195,6 +2204,7 @@ function createPatientPortalRouter({
         entityType: "document",
         entityId: documentId,
       });
+      rememberPatientUpload(req.file);
       return res.status(201).json({
         document: {
           id: documentId,
@@ -2272,6 +2282,7 @@ function createPatientPortalRouter({
         entityType: "document",
         entityId: documentId,
       });
+      rememberPatientUpload(req.file);
 
       return res.status(201).json({
         message: "Dental document saved for your dentist to review.",
@@ -2698,6 +2709,7 @@ function createPatientPortalRouter({
         entityType: "document",
         entityId: documentId,
       });
+      rememberPatientUpload(req.file);
       return res.status(201).json({
         document: {
           id: documentId,

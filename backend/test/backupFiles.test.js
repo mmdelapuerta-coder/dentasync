@@ -88,6 +88,33 @@ test("restoreUploadFiles writes bytes that still open and rejects checksum misma
   );
 });
 
+test("collectUploadFiles packs referenced files from clinic_upload_blobs when disk is empty", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-blob-"));
+  const xray = Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0x01, 0x02, 0x03]);
+  const digest = crypto.createHash("sha256").update(xray).digest("hex");
+  const blobs = {
+    "uploads/patient-portal/xray.jpg": { content: xray, sha256: digest, byte_size: xray.length },
+  };
+  const db = {
+    async query(sql, params) {
+      if (sql.includes("FROM clinic_upload_blobs")) {
+        const row = blobs[params?.[0]];
+        return { rows: row ? [row] : [] };
+      }
+      if (sql.includes("patient_portal_documents")) {
+        return { rows: [{ id: "doc-1", stored_name: "xray.jpg", byte_size: xray.length }] };
+      }
+      return { rows: [] };
+    },
+  };
+  const packed = await collectUploadFiles({ cwd, db });
+  assert.equal(packed.complete, true);
+  assert.equal(packed.coverage, "complete");
+  assert.equal(packed.included.length, 1);
+  assert.equal(packed.included[0].relativePath, "uploads/patient-portal/xray.jpg");
+  assert.equal(packed.included[0].contentBase64, xray.toString("base64"));
+});
+
 test("describeFileCoverage never treats omitted files as complete", () => {
   const coverage = describeFileCoverage({
     included: [{ relativePath: "a.jpg", sha256: "abc", included: true, contentBase64: "YQ==" }],

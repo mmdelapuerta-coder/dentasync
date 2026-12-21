@@ -382,7 +382,8 @@ function createMemoryDb(options = {}) {
         text.includes("FROM dental_procedure_authorizations") ||
         text.includes("FROM prescription_pdfs") ||
         text.includes("FROM prescription_signatures") ||
-        text.includes("FROM admin_portal_document_sync_jobs")) {
+        text.includes("FROM admin_portal_document_sync_jobs") ||
+        text.includes("clinic_upload_blobs")) {
       return { rows: [] };
     }
 

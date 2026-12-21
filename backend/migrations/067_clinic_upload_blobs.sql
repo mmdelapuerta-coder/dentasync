@@ -1,0 +1,7 @@
+CREATE TABLE IF NOT EXISTS clinic_upload_blobs (
+  relative_path TEXT PRIMARY KEY,
+  sha256 TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  content BYTEA NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

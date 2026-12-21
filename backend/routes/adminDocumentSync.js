@@ -19,6 +19,7 @@ const {
 const clinicalPatients = require("../services/clinicalPatients");
 const patientData = require("../services/patientData");
 const { writeAdminAudit } = require("../services/adminAudit");
+const { rememberFromFile } = require("../services/clinicUploadBlobs");
 const {
   findMatchingClinicalPatients,
   findPatientConflicts,
@@ -460,6 +461,10 @@ function attachAdminDocumentSyncRoutes(router, { db, uploadDirectory }) {
           );
         }
         jobId = inserted.rows[0].id;
+        rememberFromFile(db, {
+          relativePath: `uploads/admin-document-sync/${req.file.filename}`,
+          filePath: req.file.path,
+        }).catch(() => {});
 
         const { withAiUsageContext } = require("../services/aiUsage");
         const extraction = await withAiUsageContext(

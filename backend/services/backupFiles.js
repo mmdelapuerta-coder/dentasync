@@ -11,6 +11,7 @@ const {
   commitStagedRestoreFiles,
   abortStagedRestoreFiles,
 } = require("./backupRestorePaths");
+const { rememberBlob, rememberFromFile, readBlob } = require("./clinicUploadBlobs");
 
 const DEFAULT_ROOTS = [
   { name: "prescriptions", relative: path.join("uploads", "prescriptions") },
@@ -174,6 +175,21 @@ async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_
         }
       }
       if (!resolved) {
+        const guessed = posixJoin(
+          source.roots[0] ? path.join("uploads", source.roots[0], path.basename(stored)) : stored
+        );
+        const blob = await readBlob(db, guessed);
+        if (blob?.buffer?.length) {
+          resolved = {
+            root: source.roots[0],
+            full: null,
+            relativePath: guessed,
+            buffer: blob.buffer,
+            fromBlob: true,
+          };
+        }
+      }
+      if (!resolved) {
         referenced.push({
           table: source.table,
           recordId: row.id,
@@ -213,7 +229,25 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
       problems.push(ref);
       continue;
     }
-    seen.add(path.resolve(ref.full));
+    if (ref.full) seen.add(path.resolve(ref.full));
+    if (ref.buffer) {
+      if (ref.expectedBytes != null && Number.isFinite(ref.expectedBytes) && ref.expectedBytes !== ref.buffer.length) {
+        problems.push({ ...ref, missing: true, reason: "size_mismatch", diskBytes: ref.buffer.length });
+        continue;
+      }
+      const digest = crypto.createHash("sha256").update(ref.buffer).digest("hex");
+      included.push({
+        root: ref.root,
+        relativePath: ref.relativePath.split(path.sep).join("/"),
+        byteSize: ref.buffer.length,
+        sha256: digest,
+        included: true,
+        table: ref.table,
+        recordId: ref.recordId,
+        ...(includeBytes ? { contentBase64: ref.buffer.toString("base64") } : {}),
+      });
+      continue;
+    }
     const first = snapshotStat(ref.full);
     let digest;
     let buffer = null;
@@ -248,6 +282,11 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
     };
     if (includeBytes) entry.contentBase64 = buffer.toString("base64");
     included.push(entry);
+    if (buffer && db) {
+      await rememberBlob(db, { relativePath: entry.relativePath, buffer }).catch(() => {});
+    } else if (ref.full && db) {
+      await rememberFromFile(db, { relativePath: entry.relativePath, filePath: ref.full }).catch(() => {});
+    }
   }
 
   for (const root of roots) {

@@ -52,7 +52,7 @@ function memoryDb() {
     }
     if (text.includes("UPDATE admin_portal_backups")) return { rows: backups };
     if (text.includes("INSERT INTO admin_portal_backup_operations")) return { rows: [] };
-    if (text.includes("FROM patient_portal_documents") || text.includes("FROM dental_procedure") || text.includes("FROM prescription") || text.includes("FROM admin_portal_document")) {
+    if (text.includes("FROM patient_portal_documents") || text.includes("FROM dental_procedure") || text.includes("FROM prescription") || text.includes("FROM admin_portal_document") || text.includes("clinic_upload_blobs")) {
       return { rows: [] };
     }
     if (text.includes("COUNT(*)") && text.includes("admin_portal_backups")) return { rows: [{ count: 1 }] };
