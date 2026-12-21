@@ -3,6 +3,14 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const {
+  posixJoin,
+  restoreUploadFiles: restoreUploadFilesSafe,
+  validatePackedRestoreManifest,
+  stageRestoreUploadFiles,
+  commitStagedRestoreFiles,
+  abortStagedRestoreFiles,
+} = require("./backupRestorePaths");
 
 const DEFAULT_ROOTS = [
   { name: "prescriptions", relative: path.join("uploads", "prescriptions") },
@@ -40,14 +48,6 @@ const REFERENCE_QUERIES = [
     roots: ["admin-document-sync"],
   },
 ];
-
-function posixJoin(...parts) {
-  return parts
-    .filter(Boolean)
-    .join("/")
-    .replace(/\\/g, "/")
-    .replace(/\/+/g, "/");
-}
 
 function hashFile(full) {
   return new Promise((resolve, reject) => {
@@ -111,8 +111,14 @@ async function listReferencedUploads(db, { cwd = process.cwd(), roots = DEFAULT_
       throw error;
     }
     for (const row of rows) {
-      const stored = String(row.stored_name || "").replace(/\\/g, "/").replace(/^\/+/, "");
-      if (!stored || stored.includes("..")) {
+      const stored = String(row.stored_name || "").replace(/\\/g, "/");
+      if (
+        !stored.trim() ||
+        stored.includes("..") ||
+        path.isAbsolute(stored) ||
+        /^[a-zA-Z]:/.test(stored) ||
+        stored.startsWith("//")
+      ) {
         referenced.push({
           table: source.table,
           recordId: row.id,
@@ -289,33 +295,8 @@ async function collectUploadFiles({ cwd = process.cwd(), roots = DEFAULT_ROOTS, 
   };
 }
 
-function restoreUploadFiles(files, { cwd = process.cwd(), dryRun = true } = {}) {
-  const restored = [];
-  for (const file of files || []) {
-    if (!file?.relativePath || !file.contentBase64) {
-      if (file?.included === false || file?.reason) {
-        throw new Error(`Backup is incomplete: ${file.relativePath || "a referenced file"} was not packed (${file.reason || "missing"}).`);
-      }
-      continue;
-    }
-    const target = path.join(cwd, file.relativePath);
-    const buffer = Buffer.from(file.contentBase64, "base64");
-    const digest = crypto.createHash("sha256").update(buffer).digest("hex");
-    if (file.sha256 && digest !== file.sha256) {
-      throw new Error(`File checksum mismatch for ${file.relativePath}.`);
-    }
-    if (!dryRun) {
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, buffer);
-    }
-    restored.push({
-      relativePath: file.relativePath,
-      byteSize: buffer.length,
-      sha256: digest,
-      opened: !dryRun && fs.existsSync(target) && fs.statSync(target).size === buffer.length,
-    });
-  }
-  return restored;
+function restoreUploadFiles(files, { cwd = process.cwd(), dryRun = true, roots = DEFAULT_ROOTS } = {}) {
+  return restoreUploadFilesSafe(files, { cwd, dryRun, roots });
 }
 
 function stripFileBytes(files) {
@@ -387,6 +368,10 @@ module.exports = {
   collectUploadFiles,
   listReferencedUploads,
   restoreUploadFiles,
+  validatePackedRestoreManifest,
+  stageRestoreUploadFiles,
+  commitStagedRestoreFiles,
+  abortStagedRestoreFiles,
   stripFileBytes,
   describeFileCoverage,
   hashFile,

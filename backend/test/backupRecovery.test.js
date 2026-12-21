@@ -41,6 +41,7 @@ function createMemoryDb(options = {}) {
     backup: { schedule: "manual", retentionCount: 12, timezone: "Asia/Manila" },
   };
   const locks = new Set();
+  const sequences = options.sequences || {};
   let snapshot = null;
 
   function clone(value) {
@@ -304,8 +305,41 @@ function createMemoryDb(options = {}) {
       const names = [...text.matchAll(/"([a-zA-Z0-9_]+)"/g)].map((match) => match[1]);
       for (const name of names) {
         if (tables[name]) tables[name] = [];
+        if (sequences[name]) {
+          sequences[name].last_value = 1;
+          sequences[name].is_called = false;
+        }
       }
       return { rows: [] };
+    }
+    if (text.includes("pg_get_serial_sequence")) {
+      const table = params[1];
+      const seq = sequences[table];
+      if (!seq) return { rows: [] };
+      return { rows: [{ column_name: seq.column || "id", seq: seq.seq }] };
+    }
+    if (text.includes("setval(")) {
+      const seqName = params[0];
+      const entry = Object.values(sequences).find((item) => item.seq === seqName);
+      if (entry) {
+        entry.last_value = Number(params[1]);
+        entry.is_called = params.length > 2 ? Boolean(params[2]) : true;
+      }
+      return { rows: [{ setval: params[1] }] };
+    }
+    if (text.includes("last_value") && text.includes("is_called")) {
+      const quoted = [...text.matchAll(/"([a-zA-Z0-9_]+)"/g)].map((match) => match[1]);
+      const seqName = quoted.length >= 2 ? `${quoted[0]}.${quoted[1]}` : quoted[0];
+      const entry = Object.values(sequences).find((item) => item.seq === seqName || item.seq.endsWith(`.${seqName}`));
+      if (!entry) return { rows: [{ last_value: 1, is_called: false }] };
+      return { rows: [{ last_value: entry.last_value, is_called: entry.is_called }] };
+    }
+    if (text.includes("MAX(") && text.includes("::bigint AS max")) {
+      const table = [...text.matchAll(/FROM "([a-zA-Z0-9_]+)"/g)].map((match) => match[1])[0];
+      const column = [...text.matchAll(/MAX\("([a-zA-Z0-9_]+)"\)/g)].map((match) => match[1])[0] || "id";
+      const rows = tables[table] || [];
+      const values = rows.map((row) => Number(row[column])).filter((value) => Number.isFinite(value));
+      return { rows: [{ max: values.length ? Math.max(...values) : null }] };
     }
     if (text.includes("json_populate_recordset")) {
       const match = text.match(/INSERT INTO "([a-zA-Z0-9_]+)"/);
@@ -333,6 +367,7 @@ function createMemoryDb(options = {}) {
     tables,
     backups,
     operations,
+    sequences,
     query,
     connect: async () => ({ query, release() {} }),
   };
@@ -867,4 +902,114 @@ test("upload of a v1 .dsb works when pipeline_status is missing and does not res
   assert.equal(uploaded.restored, undefined);
   assert.equal(db.tables.users[0].id, "live");
   assert.equal(db.backups.filter((row) => row.backup_type === "upload").length, 1);
+});
+
+test(".dump backups are labeled as PostgreSQL data without X-rays or PDFs", async () => {
+  const db = createMemoryDb();
+  db.backups.push({
+    id: "dump-1",
+    backup_type: "manual",
+    status: "success",
+    file_name: "clinic.dump",
+    archive_format: "pg_dump_custom",
+    byte_size: 12,
+    checksum_sha256: "a".repeat(64),
+    created_at: new Date().toISOString(),
+  });
+  const service = createBackupRecoveryService({ db, env: { BACKUP_SKIP_PG_DUMP: "true" }, notifyAdmin: async () => 0 });
+  const overview = await service.getOverview();
+  const dump = overview.latestSuccessfulBackup;
+  assert.equal(dump.formatLabel, ".dump");
+  assert.equal(dump.limitedFileCoverage, true);
+  assert.match(dump.fileCoverage.label, /X-rays and PDFs are not included/);
+});
+
+test("isolated restore rejects packed path traversal before writing files", async () => {
+  const db = createMemoryDb();
+  const service = createBackupRecoveryService({ db, env: { BACKUP_SKIP_PG_DUMP: "true" }, notifyAdmin: async () => 0 });
+  const body = Buffer.from("%PDF-1.4\n%%EOF\n");
+  const fixture = gzipJson({
+    magic: BACKUP_MAGIC,
+    formatVersion: FORMAT_VERSION,
+    tableOrder: ["users"],
+    tables: { users: { rows: [{ id: "p1" }] } },
+    files: {
+      included: [
+        {
+          relativePath: "../evil.pdf",
+          contentBase64: body.toString("base64"),
+          sha256: crypto.createHash("sha256").update(body).digest("hex"),
+          included: true,
+        },
+      ],
+      omitted: [],
+      coverage: "complete",
+    },
+  });
+  await assert.rejects(
+    () => service.storeUploadedBackup({ buffer: fixture, originalName: "evil.dsb", actor: { id: "admin-1" } }),
+    /rejected/
+  );
+});
+
+test("restore failure after sequence handling rolls back rows and sequence changes", async () => {
+  const db = createMemoryDb({
+    sequences: {
+      appointments: { seq: "public.appointments_id_seq", column: "id", last_value: 40, is_called: true },
+      users: { seq: "public.users_id_seq", column: "id", last_value: 7, is_called: true },
+    },
+  });
+  db.tables.appointments = [{ id: 40, user_id: "live" }];
+  db.tables.users = [{ id: 7, email: "live@example.test" }];
+  const service = createBackupRecoveryService({
+    db,
+    env: { BACKUP_SKIP_PG_DUMP: "true" },
+    notifyAdmin: async () => 0,
+    testHooks: {
+      async afterSequences() {
+        throw new Error("forced failure after sequence handling");
+      },
+    },
+  });
+  const backup = await service.createBackup({ type: "manual", actor: { id: "admin-1" } });
+  await assert.rejects(
+    () => service.isolatedRestore({ backupId: backup.id, actor: { id: "admin-1" } }),
+    /forced failure after sequence handling/
+  );
+  assert.equal(db.tables.appointments[0].id, 40);
+  assert.equal(db.tables.users[0].id, 7);
+  assert.equal(db.sequences.appointments.last_value, 40);
+  assert.equal(db.sequences.users.last_value, 7);
+});
+
+test("restored tables advance sequences without rewinding excluded tables", async () => {
+  const db = createMemoryDb({
+    sequences: {
+      appointments: { seq: "public.appointments_id_seq", column: "id", last_value: 9, is_called: true },
+    },
+  });
+  db.tables.appointments = [{ id: 9, user_id: "p1" }];
+  const service = createBackupRecoveryService({
+    db,
+    env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ALLOW_PRODUCTION_RESTORE: "true" },
+    notifyAdmin: async () => 0,
+  });
+  const backup = await service.createBackup({ type: "manual", actor: { id: "admin-1", first_name: "Ada" } });
+  db.tables.kept_items = [{ id: 50, label: "keep" }];
+  db.sequences.kept_items = { seq: "public.kept_items_id_seq", column: "id", last_value: 50, is_called: true };
+  db.tables.appointments = [{ id: 1, user_id: "changed" }];
+  db.sequences.appointments.last_value = 1;
+  db.sequences.appointments.is_called = true;
+  const restored = await service.restoreBackup({
+    backupId: backup.id,
+    confirmation: "RESTORE",
+    actor: { id: "admin-1" },
+    mode: "production",
+  });
+  assert.equal(restored.restored, true);
+  assert.equal(db.tables.appointments[0].id, 9);
+  assert.equal(db.tables.kept_items[0].id, 50);
+  assert.equal(db.sequences.appointments.last_value, 9);
+  assert.equal(db.sequences.appointments.is_called, true);
+  assert.equal(db.sequences.kept_items.last_value, 50);
 });

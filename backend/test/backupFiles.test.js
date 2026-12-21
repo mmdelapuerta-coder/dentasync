@@ -6,7 +6,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const crypto = require("node:crypto");
-const { collectUploadFiles, restoreUploadFiles, describeFileCoverage } = require("../services/backupFiles");
+const { collectUploadFiles, restoreUploadFiles, describeFileCoverage, DEFAULT_ROOTS } = require("../services/backupFiles");
+const { normalizeArchiveRelativePath, validatePackedRestoreManifest } = require("../services/backupRestorePaths");
 
 function writeDoc(root, name, body) {
   fs.mkdirSync(root, { recursive: true });
@@ -94,4 +95,84 @@ test("describeFileCoverage never treats omitted files as complete", () => {
   });
   assert.equal(coverage.status, "incomplete");
   assert.equal(coverage.embeddedFilesPresent, true);
+});
+
+function packedPdf(relativePath) {
+  const body = Buffer.from("%PDF-1.4 synthetic\n%%EOF\n");
+  return {
+    relativePath,
+    contentBase64: body.toString("base64"),
+    sha256: crypto.createHash("sha256").update(body).digest("hex"),
+    included: true,
+  };
+}
+
+test("restoreUploadFiles rejects traversal, absolute, UNC, duplicate, and invalid-root paths", () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-path-"));
+  const outside = path.join(cwd, "outside.txt");
+  const cases = [
+    "../outside.txt",
+    "..\\outside.txt",
+    "uploads/prescriptions/../../outside.txt",
+    "uploads\\prescriptions\\..\\..\\outside.txt",
+    "/tmp/evil.pdf",
+    "C:\\Windows\\evil.pdf",
+    "C:/Windows/evil.pdf",
+    "\\\\server\\share\\evil.pdf",
+    "//server/share/evil.pdf",
+    "uploads/not-a-root/file.pdf",
+    "",
+    ".",
+  ];
+  for (const relativePath of cases) {
+    assert.throws(
+      () => restoreUploadFiles([{ ...packedPdf("uploads/prescriptions/ok.pdf"), relativePath }], { cwd, dryRun: false }),
+      /rejected|incomplete|checksum/i
+    );
+  }
+  assert.equal(fs.existsSync(outside), false);
+  assert.equal(fs.existsSync(path.join(cwd, "outside.txt")), false);
+  assert.throws(
+    () =>
+      restoreUploadFiles(
+        [packedPdf("uploads/prescriptions/dup.pdf"), packedPdf("uploads\\prescriptions\\dup.pdf")],
+        { cwd, dryRun: true }
+      ),
+    /duplicate/i
+  );
+});
+
+test("restoreUploadFiles rejects symlink escapes and does not write outside the allowed root", () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-link-"));
+  const allowed = path.join(cwd, "uploads", "prescriptions");
+  const secret = path.join(cwd, "secret.txt");
+  fs.mkdirSync(allowed, { recursive: true });
+  fs.writeFileSync(secret, "secret");
+  const link = path.join(allowed, "escape");
+  try {
+    fs.symlinkSync(path.dirname(secret), link, "dir");
+  } catch {
+    return;
+  }
+  assert.throws(
+    () =>
+      restoreUploadFiles(
+        [packedPdf("uploads/prescriptions/escape/secret.txt")],
+        { cwd, dryRun: false }
+      ),
+    /symlink|rejected/i
+  );
+  assert.equal(fs.readFileSync(secret, "utf8"), "secret");
+});
+
+test("validatePackedRestoreManifest rejects link entries before any write", () => {
+  assert.throws(
+    () =>
+      validatePackedRestoreManifest(
+        [{ ...packedPdf("uploads/prescriptions/x.pdf"), type: "symlink" }],
+        { roots: DEFAULT_ROOTS }
+      ),
+    /symlink/i
+  );
+  assert.equal(normalizeArchiveRelativePath("uploads\\patient-portal\\xray.jpg"), "uploads/patient-portal/xray.jpg");
 });

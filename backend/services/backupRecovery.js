@@ -6,7 +6,17 @@ const os = require("os");
 const path = require("path");
 const zlib = require("zlib");
 const { notifyActiveAdmins } = require("./adminNotifications");
-const { collectUploadFiles, restoreUploadFiles, stripFileBytes, describeFileCoverage } = require("./backupFiles");
+const {
+  collectUploadFiles,
+  restoreUploadFiles,
+  stripFileBytes,
+  describeFileCoverage,
+  validatePackedRestoreManifest,
+  stageRestoreUploadFiles,
+  commitStagedRestoreFiles,
+  abortStagedRestoreFiles,
+  DEFAULT_ROOTS,
+} = require("./backupFiles");
 const { createOffsiteStore, objectPrefix } = require("./backupOffsite");
 const { tryPgDump } = require("./backupPgDump");
 const {
@@ -57,6 +67,90 @@ function quoteIdent(name) {
     throw new Error("Unsupported table name in backup catalog.");
   }
   return `"${value.replace(/"/g, '""')}"`;
+}
+
+function quoteQualifiedRelation(name) {
+  const cleaned = String(name || "").replace(/"/g, "");
+  const parts = cleaned.split(".").filter(Boolean);
+  if (parts.length === 1) return quoteIdent(parts[0]);
+  if (parts.length === 2) return `${quoteIdent(parts[0])}.${quoteIdent(parts[1])}`;
+  throw new Error("Unsupported sequence name in backup restore.");
+}
+
+async function listOwnedSequences(client, tableNames) {
+  const owned = [];
+  for (const name of tableNames || []) {
+    const qualified = `public.${name}`;
+    const seqs = await client.query(
+      `SELECT a.attname AS column_name,
+              pg_get_serial_sequence($1, a.attname) AS seq
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public'
+         AND c.relname = $2
+         AND a.attnum > 0
+         AND NOT a.attisdropped`,
+      [qualified, name]
+    );
+    for (const row of seqs.rows) {
+      if (!row.seq) continue;
+      owned.push({ table: name, column: row.column_name, seq: row.seq });
+    }
+  }
+  return owned;
+}
+
+async function snapshotOwnedSequences(client, tableNames) {
+  const owned = await listOwnedSequences(client, tableNames);
+  const snapshot = [];
+  for (const item of owned) {
+    const state = await client.query(
+      `SELECT last_value, is_called FROM ${quoteQualifiedRelation(item.seq)}`
+    );
+    snapshot.push({
+      table: item.table,
+      column: item.column,
+      seq: item.seq,
+      lastValue: Number(state.rows[0].last_value),
+      isCalled: Boolean(state.rows[0].is_called),
+    });
+  }
+  return snapshot;
+}
+
+async function restoreSequenceSnapshots(client, snapshot) {
+  for (const item of snapshot || []) {
+    await client.query(`SELECT setval($1::regclass, $2::bigint, $3::boolean)`, [
+      item.seq,
+      item.lastValue,
+      item.isCalled,
+    ]);
+  }
+}
+
+async function advanceRestoredSequences(client, tableNames) {
+  const owned = await listOwnedSequences(client, tableNames);
+  for (const item of owned) {
+    const maxResult = await client.query(
+      `SELECT MAX(${quoteIdent(item.column)})::bigint AS max FROM ${quoteIdent(item.table)}`
+    );
+    const restoredMax = maxResult.rows[0]?.max == null ? null : Number(maxResult.rows[0].max);
+    const current = await client.query(
+      `SELECT last_value, is_called FROM ${quoteQualifiedRelation(item.seq)}`
+    );
+    const lastValue = Number(current.rows[0].last_value);
+    const isCalled = Boolean(current.rows[0].is_called);
+    const currentNext = isCalled ? lastValue + 1 : lastValue;
+    if (restoredMax == null) {
+      if (currentNext > 1) continue;
+      await client.query(`SELECT setval($1::regclass, 1, false)`, [item.seq]);
+      continue;
+    }
+    const desiredNext = restoredMax + 1;
+    if (currentNext >= desiredNext) continue;
+    await client.query(`SELECT setval($1::regclass, $2::bigint, true)`, [item.seq, restoredMax]);
+  }
 }
 
 function gzipJson(value) {
@@ -209,10 +303,19 @@ function publicBackup(row) {
             ? "checksum_only"
             : "unverified",
     restoreVerified: row.recovery_stage === STAGE_RESTORED,
-    fileCoverage: describeFileCoverage({
-      included: Array.isArray(row.file_manifest) ? row.file_manifest : [],
-      omitted: Array.isArray(row.file_manifest) ? row.file_manifest.filter((file) => file?.reason) : [],
-    }),
+    fileCoverage:
+      row.archive_format === ARCHIVE_FORMAT || String(row.file_name || "").toLowerCase().endsWith(".dump")
+        ? {
+            status: "database_only",
+            label: "PostgreSQL .dump — uploaded X-rays and PDFs are not included",
+            embeddedFilesPresent: false,
+            packedCount: 0,
+            omittedCount: 0,
+          }
+        : describeFileCoverage({
+            included: Array.isArray(row.file_manifest) ? row.file_manifest : [],
+            omitted: Array.isArray(row.file_manifest) ? row.file_manifest.filter((file) => file?.reason) : [],
+          }),
     excludedFields: row.excluded_fields || [],
     fileManifest: row.file_manifest || [],
     pgDumpStatus: row.pg_dump_status || null,
@@ -344,7 +447,12 @@ function productionRestoreAllowed(env = process.env) {
   return String(env.BACKUP_ALLOW_PRODUCTION_RESTORE || "").toLowerCase() === "true";
 }
 
-function createBackupRecoveryService({ db, env = process.env, notifyAdmin = notifyActiveAdmins } = {}) {
+function createBackupRecoveryService({
+  db,
+  env = process.env,
+  notifyAdmin = notifyActiveAdmins,
+  testHooks = {},
+} = {}) {
   if (!db || typeof db.query !== "function") {
     throw new Error("Backup recovery requires a database connection.");
   }
@@ -1328,6 +1436,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
       error.status = 400;
       throw error;
     }
+    validatePackedRestoreManifest(parsed.files?.included || [], { roots: DEFAULT_ROOTS });
     return parsed;
   }
 
@@ -1412,6 +1521,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
   async function applyParsedTables(client, parsed) {
     const currentTables = new Set(await listPublicTables());
     const restoreNames = (parsed.tableOrder || Object.keys(parsed.tables)).filter((name) => currentTables.has(name));
+    const sequenceSnapshot = await snapshotOwnedSequences(client, restoreNames);
     if (restoreNames.length) {
       await client.query(`TRUNCATE ${restoreNames.map(quoteIdent).join(", ")} RESTART IDENTITY CASCADE`);
     }
@@ -1424,12 +1534,16 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
         [JSON.stringify(rows)]
       );
     }
+    await advanceRestoredSequences(client, restoreNames);
+    if (typeof testHooks.afterSequences === "function") {
+      await testHooks.afterSequences({ client, restoreNames, sequenceSnapshot });
+    }
     const verified = {};
     for (const name of restoreNames) {
       const count = await client.query(`SELECT COUNT(*)::int AS count FROM ${quoteIdent(name)}`);
       verified[name] = count.rows[0].count;
     }
-    return { restoreNames, verified };
+    return { restoreNames, verified, sequenceSnapshot };
   }
 
   async function validatePostgresDump({ row, buffer, actor }) {
@@ -1676,33 +1790,39 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
         throw error;
       }
       const parsed = parseAndValidatePayload(await loadArchiveBuffer(row), row.checksum_sha256);
+      validatePackedRestoreManifest(parsed.files?.included || [], { roots: DEFAULT_ROOTS });
+      const coverage = describeFileCoverage(parsed.files || {});
+      if (coverage.status === "database_only" && (parsed.files?.included || []).length) {
+        throw new Error(
+          "Isolated restore cannot verify uploaded files because this archive has no packed file bytes (database-only / older limited coverage)."
+        );
+      }
+      const files = restoreUploadFiles(parsed.files?.included || [], { cwd: process.cwd(), dryRun: true });
       const client = typeof db.connect === "function" ? await db.connect() : db;
       const shouldRelease = client !== db;
+      let sequenceSnapshot = [];
+      let drillDir = null;
       try {
         await client.query("BEGIN");
         await client.query("SET LOCAL session_replication_role = replica");
         const applied = await applyParsedTables(client, parsed);
+        sequenceSnapshot = applied.sequenceSnapshot || [];
         const sample = {
           users: applied.verified.users ?? null,
           clinic_patient_records: applied.verified.clinic_patient_records ?? null,
           prescriptions: applied.verified.prescriptions ?? null,
           patient_portal_appointments: applied.verified.patient_portal_appointments ?? null,
         };
-        const files = restoreUploadFiles(parsed.files?.included || [], { cwd: process.cwd(), dryRun: true });
-        const coverage = describeFileCoverage(parsed.files || {});
-        if (coverage.status === "database_only" && (parsed.files?.included || []).length) {
-          throw new Error(
-            "Isolated restore cannot verify uploaded files because this archive has no packed file bytes (database-only / older limited coverage)."
-          );
-        }
-        const drillDir = fs.mkdtempSync(path.join(os.tmpdir(), "dentasync-restore-drill-"));
+        drillDir = fs.mkdtempSync(path.join(os.tmpdir(), "dentasync-restore-drill-"));
         const written = restoreUploadFiles(parsed.files?.included || [], { cwd: drillDir, dryRun: false });
         const unopened = written.filter((file) => !file.opened);
         if (unopened.length) {
           throw new Error(`Restored files could not be opened: ${unopened.map((file) => file.relativePath).join(", ")}`);
         }
         fs.rmSync(drillDir, { recursive: true, force: true });
+        drillDir = null;
         await client.query("ROLLBACK");
+        await restoreSequenceSnapshots(client, sequenceSnapshot);
         await db.query(
           `UPDATE admin_portal_backups
            SET recovery_stage = $2,
@@ -1737,6 +1857,10 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
         };
       } catch (error) {
         await client.query("ROLLBACK").catch(() => {});
+        await restoreSequenceSnapshots(client, sequenceSnapshot).catch(() => {});
+        if (drillDir) {
+          fs.rmSync(drillDir, { recursive: true, force: true });
+        }
         await recordOperation({
           backupId: row.id,
           operation: "isolated_restore",
@@ -1794,6 +1918,7 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
         throw error;
       }
       const parsed = parseAndValidatePayload(await loadArchiveBuffer(row), row.checksum_sha256);
+      validatePackedRestoreManifest(parsed.files?.included || [], { roots: DEFAULT_ROOTS });
       let safety = null;
       if (createSafety) {
         try {
@@ -1818,12 +1943,28 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
 
       const client = typeof db.connect === "function" ? await db.connect() : db;
       const shouldRelease = client !== db;
+      let sequenceSnapshot = [];
+      let stagedFiles = [];
       try {
+        const staged = stageRestoreUploadFiles(parsed.files?.included || [], {
+          cwd: process.cwd(),
+          roots: DEFAULT_ROOTS,
+          dryRun: false,
+        });
+        stagedFiles = staged.staged;
         await client.query("BEGIN");
         await client.query("SET LOCAL session_replication_role = replica");
         const applied = await applyParsedTables(client, parsed);
-        restoreUploadFiles(parsed.files?.included || [], { cwd: process.cwd(), dryRun: false });
+        sequenceSnapshot = applied.sequenceSnapshot || [];
         await client.query("COMMIT");
+        try {
+          commitStagedRestoreFiles(stagedFiles);
+          stagedFiles = [];
+        } catch (fileError) {
+          await restoreSequenceSnapshots(client, sequenceSnapshot).catch(() => {});
+          abortStagedRestoreFiles(stagedFiles);
+          throw fileError;
+        }
         await recordOperation({
           backupId: row.id,
           operation: "restore",
@@ -1840,6 +1981,8 @@ function createBackupRecoveryService({ db, env = process.env, notifyAdmin = noti
         };
       } catch (error) {
         await client.query("ROLLBACK").catch(() => {});
+        await restoreSequenceSnapshots(client, sequenceSnapshot).catch(() => {});
+        abortStagedRestoreFiles(stagedFiles);
         await recordOperation({
           backupId: row.id,
           operation: "restore",
@@ -2171,4 +2314,7 @@ module.exports = {
   createBackupScheduleJob,
   createInternalBackupCronHandler,
   productionRestoreAllowed,
+  snapshotOwnedSequences,
+  restoreSequenceSnapshots,
+  advanceRestoredSequences,
 };
