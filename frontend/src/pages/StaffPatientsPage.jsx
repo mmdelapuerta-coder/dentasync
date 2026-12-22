@@ -286,6 +286,7 @@ export function StaffPatientsPage() {
           <div>
             <span className="eyebrow">Clinical registry</span>
             <h2>Patient Records</h2>
+            <p className="muted">Patients with a booked appointment at your assigned branch.</p>
           </div>
           <button className="button button--primary" onClick={openCreate}>
             <Plus size={16} /> Register Walk-in Patient

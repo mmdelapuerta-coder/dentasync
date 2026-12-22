@@ -26,7 +26,7 @@ function sqlFile(name) {
   return fs.readFileSync(path.join(__dirname, "..", "migrations", name), "utf8");
 }
 
-test("Staff lists performed local procedures; dentists identify patients without exposing other-branch history", async (t) => {
+test("Staff lists patients with booked appointments at their assigned branch; dentists keep cross-branch history restricted", async (t) => {
   await adminPool.query(`CREATE DATABASE ${dbName}`);
   const db = require("../db");
   db.on("error", () => {});
@@ -230,8 +230,8 @@ test("Staff lists performed local procedures; dentists identify patients without
   assert.equal(listA.status, 200, JSON.stringify(listA.body));
   assert.equal(names(listA.body).includes("Alpha Scope"), true);
   assert.equal(names(listA.body).includes("Bravo Scope"), false);
-  assert.equal(names(listA.body).includes("None Scope"), false);
-  assert.equal(names(listA.body).includes("Duplo Scope"), false);
+  assert.equal(names(listA.body).includes("None Scope"), true);
+  assert.equal(names(listA.body).includes("Duplo Scope"), true);
   assert.equal(listA.body.total, names(listA.body).length);
 
   const spoof = await request("GET", `/api/staff/patients?branchId=${branchBId}&search=Bravo`, { token: tStaffA });
@@ -257,14 +257,116 @@ test("Staff lists performed local procedures; dentists identify patients without
   assert.equal(JSON.stringify(denyB.body).includes("Secret A note"), false);
   assert.equal(JSON.stringify(denyB.body).includes("Alpha"), false);
 
-  const denyNone = await request("GET", `/api/staff/patients/${recordNone}`, { token: tStaffA });
-  assert.equal(denyNone.status, 404);
+  const allowPending = await request("GET", `/api/staff/patients/${recordNone}`, { token: tStaffA });
+  assert.equal(allowPending.status, 200, JSON.stringify(allowPending.body));
+  assert.equal(allowPending.body.patient?.fullName, "None Scope");
 
   const chartDeny = await request("GET", `/api/staff/patients/${recordB}/dental-chart`, { token: tStaffA });
   assert.equal(chartDeny.status, 404);
 
   const rxDeny = await request("GET", `/api/staff/patients/${recordB}/prescriptions`, { token: tStaffA });
   assert.equal(rxDeny.status, 404);
+
+  const searchB = await request("GET", "/api/staff/patients?search=Bravo", { token: tStaffA });
+  assert.equal(searchB.status, 200);
+  assert.equal(names(searchB.body).includes("Bravo Scope"), false);
+  assert.equal(JSON.stringify(searchB.body).includes("Secret B"), false);
+
+  const xrayDeny = await request("GET", `/api/staff/patients/${recordB}/xrays`, { token: tStaffA });
+  assert.equal(xrayDeny.status, 404);
+  assert.equal(xrayDeny.body.xrays, undefined);
+  assert.equal(JSON.stringify(xrayDeny.body).includes("Bravo"), false);
+  const docsDeny = await request("GET", `/api/staff/patients/${recordB}/documents`, { token: tStaffA });
+  assert.equal(docsDeny.status, 404);
+  const attachDeny = await request("GET", `/api/staff/patients/${recordB}/attachments`, { token: tStaffA });
+  assert.equal(attachDeny.status, 404);
+  const medDeny = await request("GET", `/api/staff/patients/${recordB}/medical-documents`, { token: tStaffA });
+  assert.equal(medDeny.status, 404);
+
+  const xrayAllow = await request("GET", `/api/staff/patients/${recordA}/xrays`, { token: tStaffA });
+  assert.equal(xrayAllow.status, 200, JSON.stringify(xrayAllow.body));
+  assert.ok(Array.isArray(xrayAllow.body.xrays));
+
+  const treatAllow = await request("GET", `/api/staff/patients/${recordA}/treatments`, { token: tStaffA });
+  assert.equal(treatAllow.status, 200, JSON.stringify(treatAllow.body));
+  assert.equal((treatAllow.body.treatments || []).map((row) => row.treatment).join(), "A filling");
+  const treatDeny = await request("GET", `/api/staff/patients/${recordB}/treatments`, { token: tStaffA });
+  assert.equal(treatDeny.status, 404);
+  assert.equal(treatDeny.body.treatments, undefined);
+  assert.equal(JSON.stringify(treatDeny.body).includes("Secret B"), false);
+
+  const profileUser = await addUser("patient", "profileonly@example.test", "Profile");
+  const profileRecord = await recordFor(profileUser, "CR-PROF", "Profile");
+  const profileList = await request("GET", "/api/staff/patients", { token: tStaffA });
+  assert.equal(names(profileList.body).includes("Profile Scope"), false);
+  const profileDetail = await request("GET", `/api/staff/patients/${profileRecord}`, { token: tStaffA });
+  assert.equal(profileDetail.status, 404);
+  assert.equal(JSON.stringify(profileDetail.body).includes("Profile"), false);
+
+  const checkInUser = await addUser("patient", "checkinonly@example.test", "Checkin");
+  const checkInRecord = await recordFor(checkInUser, "CR-CHK", "Checkin");
+  await db.query(
+    `INSERT INTO patient_portal_queue_entries (user_id, token, position, status, branch_id)
+     VALUES ($1, 'CHK-ONLY', 1, 'checked_in', $2)`,
+    [String(checkInUser), branchA]
+  ).catch(async () => {
+    await db.query(
+      `INSERT INTO patient_portal_queue_entries (user_id, token, position, status)
+       VALUES ($1, 'CHK-ONLY', 1, 'checked_in')`,
+      [String(checkInUser)]
+    );
+  });
+  const checkInList = await request("GET", "/api/staff/patients", { token: tStaffA });
+  assert.equal(names(checkInList.body).includes("Checkin Scope"), false);
+  const checkInDetail = await request("GET", `/api/staff/patients/${checkInRecord}`, { token: tStaffA });
+  assert.equal(checkInDetail.status, 404);
+
+  const walkInUser = await addUser("patient", "walkin@example.test", "Walker");
+  const walkInRecord = await recordFor(walkInUser, "CR-WALK", "Walker");
+  await db.query(
+    `INSERT INTO patient_portal_appointments (
+       user_id, service_id, service_name, dentist_id, dentist_name,
+       appointment_date, appointment_time, coverage_type, estimated_cost, status, branch_id, notes
+     ) VALUES (
+       $1, 'walk-in', 'Walk-in Consultation', 'walk-in-desk', 'Walk-in',
+       (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date, '16:00'::time, 'self_pay', 0, 'confirmed', $2,
+       'Auto-created from RFID walk-in check-in.'
+     )`,
+    [String(walkInUser), branchA]
+  );
+  const walkList = await request("GET", "/api/staff/patients", { token: tStaffA });
+  assert.equal(names(walkList.body).includes("Walker Scope"), false);
+  const walkDetail = await request("GET", `/api/staff/patients/${walkInRecord}`, { token: tStaffA });
+  assert.equal(walkDetail.status, 404);
+
+  const queueUser = await addUser("patient", "queueonly@example.test", "Queued");
+  const queueRecord = await recordFor(queueUser, "CR-QUEUE", "Queued");
+  await db.query(
+    `INSERT INTO patient_portal_queue_entries (user_id, token, position, status, branch_id)
+     VALUES ($1, 'Q-ONLY', 99, 'waiting', $2)`,
+    [String(queueUser), branchA]
+  ).catch(async () => {
+    await db.query(
+      `INSERT INTO patient_portal_queue_entries (user_id, token, position, status)
+       VALUES ($1, 'Q-ONLY', 99, 'waiting')`,
+      [String(queueUser)]
+    );
+  });
+  const queueList = await request("GET", "/api/staff/patients", { token: tStaffA });
+  assert.equal(names(queueList.body).includes("Queued Scope"), false);
+  const queueDetail = await request("GET", `/api/staff/patients/${queueRecord}`, { token: tStaffA });
+  assert.equal(queueDetail.status, 404);
+
+  const unassigned = await addUser("staff", "staff.none@example.test", "Una");
+  const tUnassigned = tokenFor(unassigned, "staff");
+  const unassignedList = await request("GET", "/api/staff/patients", { token: tUnassigned });
+  assert.equal(unassignedList.status, 403);
+  assert.equal(unassignedList.body.patients, undefined);
+
+  await db.query(`UPDATE clinic_branches SET status = 'inactive' WHERE id = $1`, [branchBId]);
+  const inactiveList = await request("GET", "/api/staff/patients", { token: tStaffB });
+  assert.equal(inactiveList.status, 403);
+  await db.query(`UPDATE clinic_branches SET status = 'active' WHERE id = $1`, [branchBId]);
 
   const dentAList = await request("GET", "/api/dentist/patients", {
     token: tDentA,

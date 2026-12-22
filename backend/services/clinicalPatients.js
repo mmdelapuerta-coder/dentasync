@@ -394,6 +394,7 @@ function buildClinicalRecordFilters({
   eligibleOnly = false,
   directory = false,
   performedOnly = false,
+  appointmentScoped = false,
 } = {}) {
   const params = [];
   const clauses = [];
@@ -402,6 +403,8 @@ function buildClinicalRecordFilters({
   }
   if (directory) {
     // Clinic-wide identification. History stays branch-owned.
+  } else if (appointmentScoped) {
+    clauses.push(recordAccess.appendStaffAppointmentClause(params, { branchId }));
   } else if (performedOnly) {
     clauses.push(recordAccess.appendPerformedProcedureClause(params, { branchId }));
   } else if (eligibleOnly || branchId != null) {
@@ -462,6 +465,7 @@ async function listClinicalRecords(
     eligibleOnly = false,
     directory = false,
     performedOnly = false,
+    appointmentScoped = false,
   } = {}
 ) {
   const { params, whereSql } = buildClinicalRecordFilters({
@@ -472,6 +476,7 @@ async function listClinicalRecords(
     eligibleOnly,
     directory,
     performedOnly,
+    appointmentScoped,
   });
   const unlimited = limit == null;
   let lastTreatmentSql = `
@@ -498,7 +503,7 @@ async function listClinicalRecords(
        ) AS last_amount_paid`;
   if (directory) {
     lastTreatmentSql = `NULL AS last_treatment, NULL AS last_treatment_date, NULL AS last_amount_paid`;
-  } else if (performedOnly && branchId != null) {
+  } else if ((performedOnly || appointmentScoped) && branchId != null) {
     params.push(String(branchId));
     const originP = params.length;
     params.push(["completed"]);

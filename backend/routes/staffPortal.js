@@ -1545,13 +1545,27 @@ function createStaffPortalRouter({
     }
   });
 
-  async function requireStaffEligibleRecord(req, recordId) {
-    const branchId = req.branchAccess?.activeBranch?.id;
-    if (!branchId) {
-      const error = new Error("No branch is assigned to this account.");
+  function requireStaffActiveBranch(req) {
+    if (req.branchAccess?.paused || req.branchAccess?.activeBranch?.active === false) {
+      const error = new Error(
+        req.branchAccess?.message || "This branch is inactive. Patient records are not available."
+      );
       error.status = 403;
       throw error;
     }
+    const branchId = req.branchAccess?.activeBranch?.id;
+    if (!branchId) {
+      const error = new Error(
+        req.branchAccess?.message || "No branch is assigned to this account."
+      );
+      error.status = 403;
+      throw error;
+    }
+    return branchId;
+  }
+
+  async function requireStaffEligibleRecord(req, recordId) {
+    const branchId = requireStaffActiveBranch(req);
     const detail = await clinicalPatients.getClinicalRecord(db, recordId);
     if (!detail || detail.record.archived) {
       const error = new Error("Patient record not found.");
@@ -1569,9 +1583,11 @@ function createStaffPortalRouter({
 
   router.get("/patients", async (req, res) => {
     const search = stringValue(req.query.search, 100);
-    const branchId = req.branchAccess?.activeBranch?.id;
-    if (!branchId) {
-      return res.status(403).json({ message: "No branch is assigned to this account." });
+    let branchId;
+    try {
+      branchId = requireStaffActiveBranch(req);
+    } catch (error) {
+      return res.status(error.status || 403).json({ message: error.message });
     }
     try {
       const [patients, total] = await Promise.all([
@@ -1579,9 +1595,9 @@ function createStaffPortalRouter({
           search,
           limit: 100,
           branchId,
-          performedOnly: true,
+          appointmentScoped: true,
         }),
-        clinicalPatients.countClinicalRecords(db, { search, branchId, performedOnly: true }),
+        clinicalPatients.countClinicalRecords(db, { search, branchId, appointmentScoped: true }),
       ]);
       return res.json({
         total,
@@ -1877,6 +1893,18 @@ function createStaffPortalRouter({
     try {
       const opened = await requireStaffEligibleRecord(req, recordId);
       const detail = opened.detail;
+      writeAdminAudit(db, {
+        actorId: String(req.staff.id),
+        actorName: `${req.staff.first_name || ""} ${req.staff.last_name || ""}`.trim() || "Clinic Staff",
+        actorRole: "staff",
+        action: "Staff viewed patient record",
+        targetType: "clinical_patient",
+        targetId: String(recordId),
+        targetLabel: detail.record.recordCode || detail.record.patientId || String(recordId),
+        result: "success",
+        detail: `Viewed branch-scoped record at branch ${opened.branchId}.`,
+        ipAddress: req.ip || null,
+      }).catch(() => {});
 
       let appointments = [];
       try {
@@ -1985,6 +2013,117 @@ function createStaffPortalRouter({
       return res.status(500).json({ message: "Unable to load the patient record." });
     }
   });
+
+  async function staffRecordDocuments(req, res, { documentType = null, responseKey = "documents" } = {}) {
+    const recordId = Number.parseInt(req.params.id, 10);
+    if (!Number.isSafeInteger(recordId) || recordId <= 0) {
+      return res.status(400).json({ message: "A valid patient record ID is required." });
+    }
+    try {
+      const opened = await requireStaffEligibleRecord(req, recordId);
+      const linkedUserId = opened.detail.record.linkedUserId;
+      if (!linkedUserId) {
+        return res.json({ [responseKey]: [] });
+      }
+      const params = [String(linkedUserId)];
+      let typeSql = "";
+      if (documentType) {
+        params.push(documentType);
+        typeSql = ` AND document_type = $2`;
+      }
+      const documentsResult = await db
+        .query(
+          `SELECT id, original_name, mime_type, byte_size, created_at, document_type, originating_branch_id
+           FROM patient_portal_documents
+           WHERE user_id = $1${typeSql}
+           ORDER BY created_at DESC`,
+          params
+        )
+        .catch((error) => {
+          if (error.code !== "42703" && error.code !== "42P01") throw error;
+          return db.query(
+            `SELECT id, original_name, mime_type, byte_size, created_at, document_type
+             FROM patient_portal_documents
+             WHERE user_id = $1${typeSql}
+             ORDER BY created_at DESC`,
+            params
+          );
+        });
+      const branchId = String(opened.branchId);
+      const rows = (documentsResult.rows || []).filter((row) => {
+        const origin = row.originating_branch_id;
+        return origin == null || origin === "" || String(origin) === branchId;
+      });
+      return res.json({
+        [responseKey]: rows.map((document) => ({
+          id: document.id,
+          name: document.original_name,
+          mimeType: document.mime_type,
+          size: document.byte_size,
+          uploadedAt: document.created_at,
+          documentType: document.document_type || null,
+        })),
+      });
+    } catch (error) {
+      if (error.status) {
+        return res.status(error.status).json({ message: error.message });
+      }
+      console.error("Staff patient documents error:", error.message);
+      return res.status(500).json({ message: "Unable to load documents." });
+    }
+  }
+
+  router.get("/patients/:id/treatments", async (req, res) => {
+    const recordId = Number.parseInt(req.params.id, 10);
+    if (!Number.isSafeInteger(recordId) || recordId <= 0) {
+      return res.status(400).json({ message: "A valid patient record ID is required." });
+    }
+    try {
+      const opened = await requireStaffEligibleRecord(req, recordId);
+      const staffBranchId = opened.branchId;
+      return res.json({
+        treatments: opened.detail.treatments
+          .filter((record) => recordAccess.staffCanViewTreatment(record, staffBranchId))
+          .map((record) => {
+            const payment = patientData.paymentSummary(record.amountCharged, record.amountPaid);
+            const visible = recordAccess.presentTreatment(record, {
+              encounterBranchIds: staffBranchId ? [String(staffBranchId)] : [],
+              grants: [],
+            });
+            return {
+              id: record.id,
+              treatment: record.treatment,
+              name: record.treatment,
+              dentist: record.dentistName,
+              date: record.treatmentDate,
+              treatmentDate: record.treatmentDate,
+              status: record.status,
+              notes: "",
+              diagnosis: visible.diagnosis,
+              diagnosisNotes: visible.diagnosisNotes,
+              originatingBranchId: visible.originatingBranchId,
+              ...payment,
+            };
+          }),
+      });
+    } catch (error) {
+      if (error.status) {
+        return res.status(error.status).json({ message: error.message });
+      }
+      return res.status(500).json({ message: "Unable to load treatments." });
+    }
+  });
+
+  router.get("/patients/:id/xrays", (req, res) =>
+    staffRecordDocuments(req, res, { documentType: "xray", responseKey: "xrays" })
+  );
+  router.get("/patients/:id/medical-documents", (req, res) =>
+    staffRecordDocuments(req, res, { documentType: "medical", responseKey: "documents" })
+  );
+  router.get("/patients/:id/documents", (req, res) => staffRecordDocuments(req, res, { responseKey: "documents" }));
+  router.get("/patients/:id/attachments", (req, res) =>
+    staffRecordDocuments(req, res, { responseKey: "attachments" })
+  );
 
   router.get("/patients/:id/dental-chart", async (req, res) => {
     const recordId = Number.parseInt(req.params.id, 10);

@@ -50,6 +50,7 @@ const RESTRICTED_SCOPES = [
 const OPEN_APPOINTMENT_STATUSES = ["confirmed", "checked_in"];
 const ACTIVE_ENCOUNTER_STATUSES = ["waiting", "checked_in", "preparing", "dentist"];
 const PERFORMED_TREATMENT_STATUSES = ["completed"];
+const STAFF_APPOINTMENT_EXCLUDED_STATUSES = ["cancelled", "no_show", "rescheduled"];
 const RESTRICTED_HISTORY_MESSAGE =
   "Treatment history from another branch requires authorization.";
 
@@ -135,6 +136,35 @@ function appendPerformedProcedureClause(params, { branchId } = {}) {
         AND treatment.originating_branch_id IS NOT NULL
         AND treatment.originating_branch_id::text = $${branchP}
         AND LOWER(COALESCE(treatment.status, '')) = ANY($${statusP}::text[])
+    )
+  )`;
+}
+
+function staffAppointmentNotWalkInSql(alias = "appointment") {
+  return `(
+    LOWER(BTRIM(COALESCE(${alias}.service_name, ''))) <> 'walk-in consultation'
+    AND COALESCE(${alias}.notes, '') NOT ILIKE '%Auto-created from RFID walk-in check-in%'
+    AND COALESCE(${alias}.notes, '') NOT ILIKE '%Auto-created from QR walk-in check-in%'
+    AND COALESCE(${alias}.dentist_id, '') NOT ILIKE 'walk-in-%'
+  )`;
+}
+
+function appendStaffAppointmentClause(params, { branchId } = {}) {
+  if (branchId == null || branchId === "") return "FALSE";
+  params.push(String(branchId));
+  const branchP = params.length;
+  params.push(STAFF_APPOINTMENT_EXCLUDED_STATUSES);
+  const excludedP = params.length;
+  return `(
+    record.linked_user_id IS NOT NULL
+    AND EXISTS (
+      SELECT 1
+      FROM patient_portal_appointments AS appointment
+      WHERE appointment.user_id::text = record.linked_user_id::text
+        AND appointment.branch_id IS NOT NULL
+        AND appointment.branch_id::text = $${branchP}
+        AND LOWER(COALESCE(appointment.status, '')) <> ALL($${excludedP}::text[])
+        AND ${staffAppointmentNotWalkInSql("appointment")}
     )
   )`;
 }
@@ -238,19 +268,24 @@ async function qualifyingRelationship(db, dentist, record, { branchId } = {}) {
 }
 
 async function staffQualifyingRelationship(db, record, branchId) {
-  if (!record?.id || branchId == null || branchId === "") {
+  if (!record?.linkedUserId && !record?.linked_user_id) {
     return { allowed: false, branchIds: [] };
   }
+  if (branchId == null || branchId === "") {
+    return { allowed: false, branchIds: [] };
+  }
+  const linkedUserId = record.linkedUserId || record.linked_user_id;
   try {
     const result = await db.query(
       `SELECT 1
-       FROM clinic_patient_treatments
-       WHERE clinical_record_id = $1
-         AND originating_branch_id IS NOT NULL
-         AND originating_branch_id::text = $2
-         AND LOWER(COALESCE(status, '')) = ANY($3::text[])
+       FROM patient_portal_appointments AS appointment
+       WHERE appointment.user_id::text = $1
+         AND appointment.branch_id IS NOT NULL
+         AND appointment.branch_id::text = $2
+         AND LOWER(COALESCE(appointment.status, '')) <> ALL($3::text[])
+         AND ${staffAppointmentNotWalkInSql("appointment")}
        LIMIT 1`,
-      [record.id, String(branchId), PERFORMED_TREATMENT_STATUSES]
+      [String(linkedUserId), String(branchId), STAFF_APPOINTMENT_EXCLUDED_STATUSES]
     );
     const allowed = result.rows.length > 0;
     return { allowed, branchIds: allowed ? [String(branchId)] : [] };
@@ -2022,6 +2057,8 @@ module.exports = {
   dentistMatchParams,
   appendEligibilityClause,
   appendPerformedProcedureClause,
+  appendStaffAppointmentClause,
+  STAFF_APPOINTMENT_EXCLUDED_STATUSES,
   qualifyingRelationship,
   staffQualifyingRelationship,
   denyNoRelationship,

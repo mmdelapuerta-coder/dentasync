@@ -338,7 +338,7 @@ test("Dentist identity is clinic-wide; history stays with the originating branch
     headers: headerT,
   });
   assert.equal((openUnknownFromT.body.treatments || []).length, 0);
-  assert.equal(openUnknownFromT.body.restrictedHistory, true);
+  assert.equal(openUnknownFromT.body.restrictedHistory, false);
   assert.equal(JSON.stringify(openUnknownFromT.body).includes("Unknown origin note"), false);
 
   const chartTomas = await request("GET", `/api/dentist/patients/${recordTaguig}/dental-chart`, {
@@ -392,7 +392,7 @@ test("Dentist identity is clinic-wide; history stays with the originating branch
   assert.equal(names(staffTList.body).includes("Tomas Taguig"), true);
   assert.equal(names(staffTList.body).includes("Both Branches"), true);
   assert.equal(names(staffTList.body).includes("Mina Mandaluyong"), false);
-  assert.equal(names(staffTList.body).includes("Appt Only"), false);
+  assert.equal(names(staffTList.body).includes("Appt Only"), true);
   assert.equal(names(staffTList.body).includes("Unknown Origin"), false);
   assert.equal(staffTList.body.total, names(staffTList.body).length);
 
@@ -406,7 +406,9 @@ test("Dentist identity is clinic-wide; history stays with the originating branch
   assert.equal(JSON.stringify(staffTMina.body).includes("Mina"), false);
 
   const staffTAppt = await request("GET", `/api/staff/patients/${recordAppt}`, { token: tStaffT });
-  assert.equal(staffTAppt.status, 404);
+  assert.equal(staffTAppt.status, 200, JSON.stringify(staffTAppt.body));
+  assert.equal(staffTAppt.body.patient?.fullName, "Appt Only");
+  assert.equal((staffTAppt.body.patient.treatments || []).map((row) => row.treatment).join(), "Planned only");
 
   const staffTUnknown = await request("GET", `/api/staff/patients/${recordUnknown}`, { token: tStaffT });
   assert.equal(staffTUnknown.status, 404);

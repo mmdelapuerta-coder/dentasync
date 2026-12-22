@@ -19,6 +19,10 @@ async function rememberBlob(db, { relativePath, buffer }) {
   const rel = posixRelative(relativePath);
   if (!rel.startsWith("uploads/")) return false;
   const digest = crypto.createHash("sha256").update(buffer).digest("hex");
+  const inTransaction = typeof db.release === "function";
+  if (inTransaction) {
+    await db.query("SAVEPOINT clinic_upload_blob");
+  }
   try {
     await db.query(
       `INSERT INTO clinic_upload_blobs (relative_path, sha256, byte_size, content, updated_at)
@@ -30,8 +34,14 @@ async function rememberBlob(db, { relativePath, buffer }) {
          updated_at = CURRENT_TIMESTAMP`,
       [rel, digest, buffer.length, buffer]
     );
+    if (inTransaction) {
+      await db.query("RELEASE SAVEPOINT clinic_upload_blob");
+    }
     return true;
   } catch (error) {
+    if (inTransaction) {
+      await db.query("ROLLBACK TO SAVEPOINT clinic_upload_blob").catch(() => {});
+    }
     if (error?.code === "42P01" || error?.code === "42703") return false;
     throw error;
   }
