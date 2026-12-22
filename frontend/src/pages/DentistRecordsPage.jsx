@@ -12,6 +12,7 @@ import {
   Plus,
   ScanLine,
   Search,
+  Upload,
   ShieldCheck,
   UserRound,
 } from "lucide-react";
@@ -374,6 +375,29 @@ function AccessRecordHistory({
 
 function formatMoney(value) {
   return `₱${Number(value || 0).toFixed(2)}`;
+}
+
+function xrayFileType(document) {
+  const mime = String(document?.mimeType || document?.mime_type || "").toLowerCase();
+  if (mime === "application/pdf") return "PDF";
+  if (mime === "image/jpeg") return "JPG";
+  if (mime === "image/png") return "PNG";
+  if (mime === "image/webp") return "WEBP";
+  const name = String(document?.name || document?.filename || "").toLowerCase();
+  const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
+  if (extension === "jpeg") return "JPG";
+  if (extension === "jpg" || extension === "png" || extension === "pdf" || extension === "webp") {
+    return extension.toUpperCase();
+  }
+  return "";
+}
+
+function formatXrayUploaded(document) {
+  if (!document?.uploadedAt) return "—";
+  return new Intl.DateTimeFormat("en-US", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(document.uploadedAt));
 }
 
 function procedureStatusLabel(status) {
@@ -2293,10 +2317,25 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
 
           {isStaff && (recordSection === "xrays" || recordSection === "clinical") ? (
             <section className="glass-card profile-section dentist-xray-section">
-              <div className="card-heading uploaded-files-folder__heading">
-                <div>
-                  <span className="eyebrow">Imaging</span>
-                  <h2>X-rays</h2>
+              <div className="dentist-xray-section__header">
+                <div className="dentist-xray-section__title">
+                  <span className="dentist-xray-section__icon" aria-hidden="true">
+                    <ScanLine size={20} />
+                  </span>
+                  <div>
+                    <span className="eyebrow">Imaging</span>
+                    <h2>
+                      X-rays
+                      {xrays.length ? (
+                        <span className="uploaded-files-count" aria-label={`${xrays.length} uploaded files`}>
+                          {xrays.length}
+                        </span>
+                      ) : null}
+                    </h2>
+                    <p className="muted-copy dentist-xray-section__hint">
+                      PDF, JPG, PNG, or WEBP. Files stay on this patient record after reload.
+                    </p>
+                  </div>
                 </div>
                 <div className="dentist-xray-section__actions">
                   <input
@@ -2312,60 +2351,61 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                     disabled={xrayBusy}
                     onClick={() => xrayInputRef.current?.click()}
                   >
+                    <Upload size={16} aria-hidden="true" />
                     {xrayBusy ? "Uploading…" : "Upload X-ray"}
                   </button>
                 </div>
               </div>
-              <p className="muted-copy">PDF, JPG, PNG, or WEBP. Files stay on this patient record after reload.</p>
               {xrays.length ? (
-                <div className="table-wrap">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>File</th>
-                        <th>Uploaded</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {xrays.map((document) => (
-                        <tr key={document.id}>
-                          <td data-label="File">
-                            <strong>{document.name || "X-ray"}</strong>
-                          </td>
-                          <td data-label="Uploaded">
-                            {document.uploadedAt
-                              ? new Intl.DateTimeFormat("en-US", {
-                                  dateStyle: "medium",
-                                  timeStyle: "short",
-                                }).format(new Date(document.uploadedAt))
-                              : "—"}
-                          </td>
-                          <td data-label="Actions">
-                            <div className="dental-docs-actions">
-                              <button
-                                type="button"
-                                className="button button--primary button--compact"
-                                onClick={() => viewXray(document)}
-                              >
-                                View
-                              </button>
-                              <button
-                                type="button"
-                                className="button button--secondary button--compact"
-                                onClick={() => downloadXray(document)}
-                              >
-                                Download
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <ul className="dentist-xray-list">
+                  {xrays.map((document) => {
+                    const typeLabel = xrayFileType(document);
+                    return (
+                      <li key={document.id} className="dentist-xray-file">
+                        <div className="dentist-xray-file__meta">
+                          <strong className="dentist-xray-file__name">{document.name || "X-ray"}</strong>
+                          <p className="dentist-xray-file__details">
+                            {typeLabel ? <span>{typeLabel}</span> : null}
+                            <span>{formatXrayUploaded(document)}</span>
+                          </p>
+                        </div>
+                        <div className="dental-docs-actions">
+                          <button
+                            type="button"
+                            className="button button--primary button--compact"
+                            onClick={() => viewXray(document)}
+                          >
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            className="button button--secondary button--compact"
+                            onClick={() => downloadXray(document)}
+                          >
+                            Download
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               ) : (
-                <p className="muted-copy staff-record-empty">No X-rays have been uploaded for this patient.</p>
+                <div className="dentist-xray-empty">
+                  <span className="dentist-xray-empty__icon" aria-hidden="true">
+                    <ScanLine size={22} />
+                  </span>
+                  <h3>No X-rays on this record</h3>
+                  <p>Upload a PDF, JPG, PNG, or WEBP file to keep it with this patient.</p>
+                  <button
+                    type="button"
+                    className="button button--primary button--compact"
+                    disabled={xrayBusy}
+                    onClick={() => xrayInputRef.current?.click()}
+                  >
+                    <Upload size={16} aria-hidden="true" />
+                    {xrayBusy ? "Uploading…" : "Upload X-ray"}
+                  </button>
+                </div>
               )}
             </section>
           ) : null}
