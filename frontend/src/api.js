@@ -336,12 +336,43 @@ export const api = {
   updateStaffAppointment: (appointmentId, body) =>
     request(`/staff/appointments/${appointmentId}`, { method: "PATCH", body }),
   getStaffDentistAvailability: () => request("/staff/dentist-availability"),
-  getStaffPatients: (search = "") =>
-    request(`/staff/patients${search ? `?search=${encodeURIComponent(search)}` : ""}`),
+  getStaffPatients: (search = "", options = {}) =>
+    request(`/staff/patients${search ? `?search=${encodeURIComponent(search)}` : ""}`, options),
   createStaffPatient: (body) => request("/staff/patients", { method: "POST", body }),
-  getStaffPatient: (patientId) => request(`/staff/patients/${patientId}`),
+  getStaffPatient: (patientId, options = {}) => request(`/staff/patients/${patientId}`, options),
   updateStaffPatient: (patientId, body) =>
     request(`/staff/patients/${patientId}`, { method: "PATCH", body }),
+  addStaffTreatment: (patientId, body) =>
+    request(`/staff/patients/${patientId}/treatments`, { method: "POST", body }),
+  updateStaffTreatment: (patientId, treatmentId, body) =>
+    request(`/staff/patients/${patientId}/treatments/${treatmentId}`, { method: "PUT", body }),
+  deleteStaffTreatment: (patientId, treatmentId) =>
+    request(`/staff/patients/${patientId}/treatments/${treatmentId}`, { method: "DELETE" }),
+  getStaffMedicalDocuments: (patientId, options = {}) =>
+    request(`/staff/patients/${patientId}/medical-documents`, { silent: true, ...options }),
+  viewStaffMedicalDocument: (patientId, document) =>
+    fetchAuthorizedBlob(
+      `/staff/patients/${patientId}/medical-documents/${document.id}/download?inline=1`
+    ),
+  downloadStaffMedicalDocument: (patientId, document) =>
+    download(
+      `/staff/patients/${patientId}/medical-documents/${document.id}/download`,
+      document.filename || document.name || "dental-document"
+    ),
+  reviewStaffMedicalDocument: (patientId, documentId) =>
+    request(`/staff/patients/${patientId}/medical-documents/${documentId}`, {
+      method: "PATCH",
+      body: { status: "reviewed" },
+      silent: true,
+    }),
+  upsertStaffDentalChart: (patientId, body) =>
+    request(`/staff/patients/${patientId}/dental-chart`, { method: "PUT", body }),
+  deleteStaffDentalChartTooth: (patientId, toothNumber) =>
+    request(`/staff/patients/${patientId}/dental-chart/${encodeURIComponent(toothNumber)}`, {
+      method: "DELETE",
+    }),
+  reviewStaffQueueVisit: (patientId, queueId, body) =>
+    request(`/staff/patients/${patientId}/queue-visits/${queueId}/review`, { method: "POST", body }),
   updateStaffPatientTreatmentPayment: (patientId, treatmentId, body) =>
     request(`/staff/patients/${patientId}/treatments/${treatmentId}`, { method: "PATCH", body }),
   getStaffBilling: (search = "") =>

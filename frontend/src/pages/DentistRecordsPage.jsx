@@ -400,7 +400,24 @@ function nextAppointmentLabel(treatment, fallbackAppointment, patient) {
   return next.time ? `${dateLabel} ${String(next.time).slice(0, 5)}` : dateLabel;
 }
 
-export function DentistRecordsPage() {
+export function DentistRecordsPage({ variant = "dentist" } = {}) {
+  const isStaff = variant === "staff";
+  const recordsPath = isStaff ? "/staff/patient-records" : "/dentist/patient-records";
+  const recordsApi = {
+    list: isStaff ? api.getStaffPatients : api.getDentistPatients,
+    get: isStaff ? api.getStaffPatient : api.getDentistPatient,
+    create: isStaff ? api.createStaffPatient : api.createDentistPatient,
+    update: isStaff ? api.updateStaffPatient : api.updateDentistPatient,
+    addTreatment: isStaff ? api.addStaffTreatment : api.addDentistTreatment,
+    updateTreatment: isStaff ? api.updateStaffTreatment : api.updateDentistTreatment,
+    deleteTreatment: isStaff ? api.deleteStaffTreatment : api.deleteDentistTreatment,
+    documents: isStaff ? api.getStaffMedicalDocuments : api.getDentistMedicalDocuments,
+    viewDocument: isStaff ? api.viewStaffMedicalDocument : api.viewDentistMedicalDocument,
+    downloadDocument: isStaff ? api.downloadStaffMedicalDocument : api.downloadDentistMedicalDocument,
+    reviewDocument: isStaff ? api.reviewStaffMedicalDocument : api.reviewDentistMedicalDocument,
+    chart: isStaff ? api.getStaffDentalChart : api.getDentistDentalChart,
+    reviewVisit: isStaff ? api.reviewStaffQueueVisit : api.reviewDentistQueueVisit,
+  };
   const navigate = useNavigate();
   const { patientId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -447,7 +464,7 @@ export function DentistRecordsPage() {
 
   const load = useCallback(async (options = {}) => {
     try {
-      const response = await api.getDentistPatients(applied, options);
+      const response = await recordsApi.list(applied, options);
       setPatients(response.patients);
       setError("");
     } catch (loadError) {
@@ -466,7 +483,7 @@ export function DentistRecordsPage() {
       setPatients(null);
       setDetail(null);
       if (patientId) {
-        navigate("/dentist/patient-records");
+        navigate(recordsPath);
         return;
       }
       load();
@@ -485,12 +502,12 @@ export function DentistRecordsPage() {
     );
     focusHandledRef.current = focusId;
     if (match) {
-      navigate(`/dentist/patient-records/${match.id}`);
+      navigate(`${recordsPath}/${match.id}`);
     } else {
-      api
-        .getDentistPatient(focusId)
+      recordsApi
+        .get(focusId)
         .then((response) => {
-          if (response?.patient?.id) navigate(`/dentist/patient-records/${response.patient.id}`);
+          if (response?.patient?.id) navigate(`${recordsPath}/${response.patient.id}`);
         })
         .catch(() => {});
     }
@@ -509,7 +526,7 @@ export function DentistRecordsPage() {
     setError("");
     setSuccess("");
     try {
-      const response = await api.createDentistPatient(form);
+      const response = await recordsApi.create(form);
       setSuccess(response.message);
       setFormOpen(false);
       setForm(emptyForm);
@@ -522,11 +539,11 @@ export function DentistRecordsPage() {
   }
 
   const refreshPatientDetail = useCallback(async (recordId, { silent = false } = {}) => {
-    const response = await api.getDentistPatient(recordId, { silent });
+    const response = await recordsApi.get(recordId, { silent });
     setDetail(response);
     setWellnessForm(wellnessFormFromDetail(response));
     try {
-      const documents = await api.getDentistMedicalDocuments(recordId, { silent: true });
+      const documents = await recordsApi.documents(recordId, { silent: true });
       setMedicalDocuments(documents.documents || []);
       setMedicalDocumentsMessage(documents.message || documents.disclaimer || "");
     } catch {
@@ -547,7 +564,7 @@ export function DentistRecordsPage() {
   async function viewDentalDocument(document) {
     setError("");
     try {
-      const file = await api.viewDentistMedicalDocument(detail.patient.id, document);
+      const file = await recordsApi.viewDocument(detail.patient.id, document);
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
       const objectUrl = URL.createObjectURL(file.blob);
       previewUrlRef.current = objectUrl;
@@ -570,7 +587,7 @@ export function DentistRecordsPage() {
   }
 
   function downloadDentalDocument(document) {
-    api.downloadDentistMedicalDocument(detail.patient.id, document).catch((downloadError) => {
+    recordsApi.downloadDocument(detail.patient.id, document).catch((downloadError) => {
       setError(downloadError.message);
     });
   }
@@ -583,7 +600,7 @@ export function DentistRecordsPage() {
 
   function openPatientRecord(patient) {
     if (!patient?.id) return;
-    navigate(`/dentist/patient-records/${patient.id}`);
+    navigate(`${recordsPath}/${patient.id}`);
   }
 
   useEffect(() => {
@@ -660,7 +677,7 @@ export function DentistRecordsPage() {
       } else if (ageSexForm.age !== "") {
         payload.age = Number(ageSexForm.age);
       }
-      const response = await api.updateDentistPatient(detail.patient.id, payload);
+      const response = await recordsApi.update(detail.patient.id, payload);
       setSuccess(response.message || "Age and Sex updated and synced to the patient profile.");
       setAgeSexOpen(false);
       await refreshPatientDetail(detail.patient.id);
@@ -684,6 +701,10 @@ export function DentistRecordsPage() {
     setError("");
     setSuccess("");
     try {
+      if (isStaff) {
+        setError("Dental wellness assessments can only be saved by an authorized dentist.");
+        return;
+      }
       const response = await api.saveDentistWellnessAssessment(detail.patient.id, {
         oralHealthScore: wellnessForm.oralHealthScore === "" ? "" : Number(wellnessForm.oralHealthScore),
         assessmentDate: wellnessForm.assessmentDate,
@@ -756,7 +777,7 @@ export function DentistRecordsPage() {
     setError("");
     setSuccess("");
     try {
-      const response = await api.reviewDentistQueueVisit(detail.patient.id, visit.queueEntryId, { outcome, reason });
+      const response = await recordsApi.reviewVisit(detail.patient.id, visit.queueEntryId, { outcome, reason });
       setSuccess(response.message || "Visit review saved.");
       if (reviewVisit?.queueEntryId === visit.queueEntryId) setReviewVisit(null);
       await refreshPatientDetail(detail.patient.id, { silent: true });
@@ -885,7 +906,7 @@ export function DentistRecordsPage() {
           amountCharged: treatmentForm.amountCharged === "" ? 0 : Number(treatmentForm.amountCharged),
           toothNumber: treatmentForm.toothNumber || "",
         };
-        const response = await api.updateDentistTreatment(detail.patient.id, editingTreatmentId, payload);
+        const response = await recordsApi.updateTreatment(detail.patient.id, editingTreatmentId, payload);
         setSuccess(response.message || "Treatment saved. Dental chart updated automatically.");
         setEditingTreatmentId(null);
         setTreatmentForm(emptyTreatment);
@@ -920,7 +941,7 @@ export function DentistRecordsPage() {
     try {
       const attachVisit = reviewVisit || detail.currentVisit;
       const attachToVisit = Boolean(attachVisit?.queueEntryId);
-      const response = await api.addDentistTreatment(detail.patient.id, {
+      const response = await recordsApi.addTreatment(detail.patient.id, {
         forCurrentVisit: attachToVisit,
         queueEntryId: attachVisit?.queueEntryId || undefined,
         appointmentId: attachVisit?.appointmentId || undefined,
@@ -957,7 +978,7 @@ export function DentistRecordsPage() {
     setError("");
     setSuccess("");
     try {
-      const response = await api.deleteDentistTreatment(detail.patient.id, deleteTarget.id);
+      const response = await recordsApi.deleteTreatment(detail.patient.id, deleteTarget.id);
       setSuccess(
         response.message || "Treatment deleted. Dental chart recalculated from the remaining treatments."
       );
@@ -1009,7 +1030,7 @@ export function DentistRecordsPage() {
         <button
           type="button"
           className="button button--secondary"
-          onClick={() => navigate("/dentist/patient-records")}
+          onClick={() => navigate(recordsPath)}
         >
           <ArrowLeft size={16} /> Back to records
         </button>
@@ -1218,7 +1239,7 @@ export function DentistRecordsPage() {
             <button
               type="button"
               className="button button--secondary profile-back"
-              onClick={() => navigate("/dentist/patient-records")}
+              onClick={() => navigate(recordsPath)}
             >
               <ArrowLeft size={16} /> Back to Patient Records
             </button>
@@ -1233,7 +1254,7 @@ export function DentistRecordsPage() {
               options={RECORD_MENU}
             />
             <div className="dentist-record-identity__actions">
-              {hasRestrictedCrossBranchHistory(detail) ? (
+              {!isStaff && hasRestrictedCrossBranchHistory(detail) ? (
                 <button
                   type="button"
                   className="button button--primary"
@@ -1290,6 +1311,7 @@ export function DentistRecordsPage() {
             </p>
           ) : null}
 
+          {isStaff ? null : (
           <AccessRecordHistory
             compact
             allowRequest={hasRestrictedCrossBranchHistory(detail)}
@@ -1302,6 +1324,7 @@ export function DentistRecordsPage() {
               refreshPatientDetail(patientId);
             }}
           />
+          )}
 
           {!recordSection ? (
             <nav className="profile-menu" aria-label="Patient record sections">
@@ -1583,9 +1606,13 @@ export function DentistRecordsPage() {
                 >
                   Cancel
                 </button>
+                {isStaff ? (
+                  <p className="muted-copy">Wellness assessments are saved by an authorized dentist.</p>
+                ) : (
                 <button type="submit" className="button button--primary" disabled={savingWellness}>
                   {savingWellness ? "Saving…" : "Save Assessment"}
                 </button>
+                )}
               </div>
             </form>
           </section>
@@ -1731,6 +1758,7 @@ export function DentistRecordsPage() {
             patientId={detail.patient.id}
             patientCategory={detail.patient.patientCategory}
             patientAge={detail.patient.age}
+            loadChartApi={recordsApi.chart}
             refreshKey={chartRefreshKey}
             pickMode={treatmentFormOpen && !editingTreatmentId}
             selectedTeeth={parseToothList(treatmentDrafts[activeDraftIndex]?.toothNumber)}
@@ -2061,7 +2089,7 @@ export function DentistRecordsPage() {
                                     onClick={async () => {
                                       setMedicalDocumentsBusy(document.id);
                                       try {
-                                        const response = await api.reviewDentistMedicalDocument(
+                                        const response = await recordsApi.reviewDocument(
                                           detail.patient.id,
                                           document.id
                                         );
@@ -2103,10 +2131,16 @@ export function DentistRecordsPage() {
             )}
           </section>
           <PrescriptionsPanel
-            role="dentist"
+            role={isStaff ? "staff" : "dentist"}
             patientId={detail.patient.id}
             className="glass-card profile-section"
-            onCreate={() => navigate(`/dentist/prescriptions?patientId=${detail.patient.id}`)}
+            onCreate={() =>
+              navigate(
+                isStaff
+                  ? `/staff/prescriptions?patientId=${detail.patient.id}`
+                  : `/dentist/prescriptions?patientId=${detail.patient.id}`
+              )
+            }
           />
           </>
           ) : null}

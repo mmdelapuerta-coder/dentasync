@@ -191,6 +191,7 @@ function PortalRoutes() {
           <Route path="/staff/appointments" element={<StaffAppointmentsPage />} />
           <Route path="/staff/hmo-verification" element={<StaffHmoVerificationPage />} />
           <Route path="/staff/patient-records" element={<StaffPatientsPage />} />
+          <Route path="/staff/patient-records/:patientId" element={<StaffPatientsPage />} />
           <Route path="/staff/patients" element={<Navigate to="/staff/patient-records" replace />} />
           <Route path="/staff/queue" element={<StaffQueuePage />} />
           <Route path="/staff/billing" element={<StaffBillingPage />} />

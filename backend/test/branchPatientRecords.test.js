@@ -295,6 +295,35 @@ test("Staff lists patients with booked appointments at their assigned branch; de
   assert.equal(treatDeny.body.treatments, undefined);
   assert.equal(JSON.stringify(treatDeny.body).includes("Secret B"), false);
 
+  const addLocal = await request("POST", `/api/staff/patients/${recordA}/treatments`, {
+    token: tStaffA,
+    body: {
+      name: "Oral Prophylaxis",
+      treatmentDate: "2026-12-22",
+      toothNumber: "16",
+      diagnosisNotes: "Local note",
+      amountCharged: 100,
+    },
+  });
+  assert.equal(addLocal.status, 201, JSON.stringify(addLocal.body));
+  assert.equal(addLocal.body.treatment?.treatment, "Oral Prophylaxis");
+  const addRemote = await request("POST", `/api/staff/patients/${recordB}/treatments`, {
+    token: tStaffA,
+    body: { name: "Should not save", treatmentDate: "2026-12-22" },
+  });
+  assert.equal(addRemote.status, 404);
+  assert.equal(JSON.stringify(addRemote.body).includes("Should not save"), false);
+  const accessDeny = await request("POST", `/api/staff/patients/${recordA}/access-requests`, {
+    token: tStaffA,
+    body: { originatingBranchId: branchBId, scope: "diagnosis_notes" },
+  });
+  assert.equal(accessDeny.status, 403);
+  const wellnessDeny = await request("PUT", `/api/staff/patients/${recordA}/wellness-assessment`, {
+    token: tStaffA,
+    body: { oralHealthScore: 8, assessmentDate: "2026-12-22", nextCheckup: "2027-01-22" },
+  });
+  assert.equal(wellnessDeny.status, 403);
+
   const profileUser = await addUser("patient", "profileonly@example.test", "Profile");
   const profileRecord = await recordFor(profileUser, "CR-PROF", "Profile");
   const profileList = await request("GET", "/api/staff/patients", { token: tStaffA });

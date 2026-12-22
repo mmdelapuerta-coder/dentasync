@@ -20,6 +20,7 @@ const {
 const { markQueueServingStarted, recordTreatmentComplete } = require("../services/treatmentDuration");
 const { attachDentalAuthorizationRoutes } = require("./dentalAuthorization");
 const { attachPrescriptionRoutes } = require("./prescriptions");
+const { attachStaffClinicalMutations } = require("./staffClinicalMutations");
 const { updatePasswordHash } = require("../services/sessionRevocation");
 const branchAccess = require("../services/branchAccess");
 const {
@@ -1706,28 +1707,27 @@ function createStaffPortalRouter({
       return res.status(400).json({ message: "A valid patient record ID is required." });
     }
 
-    // Staff may ONLY update next appointment (and amount paid via treatment route).
-    // Demographics/clinical fields are rejected even if sent in the request body.
     const allowed = {};
-    for (const key of ["nextAppointmentDate", "nextAppointmentTime"]) {
+    for (const key of [
+      "firstName",
+      "lastName",
+      "email",
+      "phone",
+      "dateOfBirth",
+      "age",
+      "gender",
+      "address",
+      "notes",
+      "nextAppointmentDate",
+      "nextAppointmentTime",
+    ]) {
       if (Object.prototype.hasOwnProperty.call(req.body || {}, key)) {
         allowed[key] = req.body[key];
       }
     }
-
-    const forbidden = Object.keys(req.body || {}).filter(
-      (key) => !["nextAppointmentDate", "nextAppointmentTime"].includes(key)
-    );
-    if (forbidden.length) {
-      return res.status(403).json({
-        message:
-          "Staff can only update Amount Paid and Appointment. Patient profile and clinical fields are not editable.",
-        rejectedFields: forbidden,
-      });
-    }
     if (!Object.keys(allowed).length) {
       return res.status(400).json({
-        message: "Provide nextAppointmentDate and/or nextAppointmentTime to update.",
+        message: "Provide a supported patient-record field to update.",
       });
     }
 
@@ -1773,17 +1773,11 @@ function createStaffPortalRouter({
     });
   });
 
-  const rejectStaffClinicalMutation = (_req, res) =>
-    res.status(403).json({
-      message:
-        "Clinical treatments and dental chart status are dentist-owned. Staff have read-only clinical access.",
-    });
-
-  router.post("/patients/:id/treatments", rejectStaffClinicalMutation);
-  router.put("/patients/:id/treatments/:treatmentId", rejectStaffClinicalMutation);
-  router.delete("/patients/:id/treatments/:treatmentId", rejectStaffClinicalMutation);
-  router.put("/patients/:id/dental-chart", rejectStaffClinicalMutation);
-  router.delete("/patients/:id/dental-chart/:toothNumber", rejectStaffClinicalMutation);
+  attachStaffClinicalMutations(router, {
+    db,
+    requireStaffEligibleRecord,
+    scheduleApproachingQueueSms,
+  });
 
   router.patch("/patients/:id/treatments/:treatmentId", async (req, res) => {
     const recordId = Number.parseInt(req.params.id, 10);
@@ -1928,8 +1922,51 @@ function createStaffPortalRouter({
         detail.record,
         appointments
       );
+      const staffBranchId = opened.branchId;
+      const treatments = detail.treatments
+        .filter((record) => recordAccess.staffCanViewTreatment(record, staffBranchId))
+        .map((record) => {
+          const payment = patientData.paymentSummary(record.amountCharged, record.amountPaid);
+          const visible = recordAccess.presentTreatment(record, {
+            encounterBranchIds: staffBranchId ? [String(staffBranchId)] : [],
+            grants: [],
+          });
+          return {
+            id: record.id,
+            treatment: record.treatment,
+            name: record.treatment,
+            dentist: record.dentistName,
+            date: record.treatmentDate,
+            treatmentDate: record.treatmentDate,
+            status: record.status,
+            notes: "",
+            diagnosis: visible.diagnosis,
+            diagnosisNotes: visible.diagnosisNotes,
+            originatingBranchId: visible.originatingBranchId,
+            attributionReview: visible.attributionReview,
+            toothNumber: record.toothNumber,
+            durationMinutes: record.durationMinutes,
+            appointmentId: record.appointmentId || null,
+            queueEntryId: record.queueEntryId || null,
+            visitSequence: record.visitSequence || null,
+            ...payment,
+          };
+        });
+      const currentVisit = await clinicalPatients.listCurrentVisitForRecord(db, detail.record, {
+        branchId: staffBranchId,
+      });
+      const needsReviewVisits = await clinicalPatients.listNeedsReviewVisitsForRecord(db, detail.record, {
+        branchId: staffBranchId,
+      });
 
       return res.json({
+        treatments,
+        appointments,
+        nextAppointment,
+        restrictedHistory: false,
+        hasRestrictedCrossBranchHistory: false,
+        currentVisit,
+        needsReviewVisits,
         patient: {
           ...detail.record,
           patientName: detail.record.fullName,
@@ -1963,41 +2000,8 @@ function createStaffPortalRouter({
             dental_concerns: detail.record.dentalConcerns,
           },
           appointments,
-          treatments: detail.treatments
-            .filter((record) =>
-              recordAccess.staffCanViewTreatment(record, req.branchAccess?.activeBranch?.id)
-            )
-            .map((record) => {
-            const payment = patientData.paymentSummary(record.amountCharged, record.amountPaid);
-            const staffBranchId = req.branchAccess?.activeBranch?.id || null;
-            const visible = recordAccess.presentTreatment(record, {
-              encounterBranchIds: staffBranchId ? [String(staffBranchId)] : [],
-              grants: [],
-            });
-            return {
-              id: record.id,
-              treatment: record.treatment,
-              name: record.treatment,
-              dentist: record.dentistName,
-              date: record.treatmentDate,
-              treatmentDate: record.treatmentDate,
-              status: record.status,
-              notes: "",
-              diagnosis: visible.diagnosis,
-              diagnosisNotes: visible.diagnosisNotes,
-              originatingBranchId: visible.originatingBranchId,
-              attributionReview: visible.attributionReview,
-              toothNumber: record.toothNumber,
-              durationMinutes: record.durationMinutes,
-              appointmentId: record.appointmentId || null,
-              queueEntryId: record.queueEntryId || null,
-              visitSequence: record.visitSequence || null,
-              ...payment,
-            };
-          }),
-          currentVisit: await clinicalPatients.listCurrentVisitForRecord(db, detail.record, {
-            branchId: req.branchAccess?.activeBranch?.id || null,
-          }),
+          treatments,
+          currentVisit,
         },
       });
     } catch (error) {
@@ -2189,7 +2193,7 @@ function createStaffPortalRouter({
 
       return res.json({
         patientId: recordId,
-        readOnly: true,
+        readOnly: false,
         entries: result.rows.map((row) => {
           const conditions = Array.isArray(row.conditions_json)
             ? row.conditions_json

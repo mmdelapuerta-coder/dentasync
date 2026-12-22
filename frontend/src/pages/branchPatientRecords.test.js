@@ -10,8 +10,12 @@ test("patient record screens clear cached rows when the assigned branch changes"
   const staff = fs.readFileSync(path.join(root, "pages", "StaffPatientsPage.jsx"), "utf8");
   const dentist = fs.readFileSync(path.join(root, "pages", "DentistRecordsPage.jsx"), "utf8");
   const layout = fs.readFileSync(path.join(root, "components", "DentistLayout.jsx"), "utf8");
+  const staffLayout = fs.readFileSync(path.join(root, "components", "StaffLayout.jsx"), "utf8");
   assert.match(layout, /dentasync-branch-change/);
-  assert.match(staff, /dentasync-branch-change/);
+  assert.match(staff, /variant="staff"/);
+  assert.match(staff, /DentistRecordsPage/);
   assert.match(dentist, /dentasync-branch-change/);
-  assert.match(dentist, /navigate\("\/dentist\/patient-records"\)/);
+  assert.match(dentist, /recordsPath/);
+  assert.doesNotMatch(staffLayout, /\/dentist\/patient-records/);
+  assert.doesNotMatch(staffLayout, /Request Record Access/);
 });

@@ -25,13 +25,12 @@ test("Patient, Staff, Dentist, and Admin personal details label Sex and Date of 
   assert.match(profile, /<span>Sex<\/span>/);
   assert.match(profile, /<span>Date of birth<\/span>/);
   assert.match(profile, /NOT_RECORDED/);
-  assert.match(staff, /<strong>Sex:<\/strong>/);
-  assert.match(staff, /<strong>Date of birth:<\/strong>/);
-  assert.match(staff, /displayDateOfBirth/);
+  assert.match(staff, /DentistRecordsPage/);
+  assert.match(staff, /variant="staff"/);
   assert.match(dentist, /label="Sex"/);
   assert.match(dentist, /label="Date of birth"/);
   assert.match(dentist, /displayDateOfBirth\(detail\.patient\.dateOfBirth\)/);
-  assert.match(admin, /<small>Date of birth<\/small>/);
-  assert.match(admin, /<small>Sex<\/small>/);
+  assert.match(admin, /label="Date of birth"/);
+  assert.match(admin, /label="Sex"/);
   assert.match(admin, /displayDateOfBirth\(record\.dateOfBirth\)/);
 });
