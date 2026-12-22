@@ -797,7 +797,7 @@ function createBackupRecoveryService({
     });
   }
 
-  async function createBackup({ type = "manual", actor = null, notes = null, scheduleSlot = null } = {}) {
+  async function createBackup({ type = "manual", actor = null, notes = null, scheduleSlot = null, onStarted = null } = {}) {
     return withLock(BACKUP_LOCK, async () => {
       const started = Date.now();
       let inserted;
@@ -833,6 +833,13 @@ function createBackupRecoveryService({
         );
       }
       const record = inserted.rows[0];
+      if (typeof onStarted === "function") {
+        try {
+          onStarted(publicBackup(record));
+        } catch {
+          /* the caller already answered the browser */
+        }
+      }
       try {
         const dump = await dumpTables();
         const policy = applySecretPolicy(dump.tables, env);

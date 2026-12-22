@@ -239,11 +239,49 @@ export function AdminBackupPage() {
     setBusy("create");
     try {
       const response = await api.createAdminBackup();
-      pushToast(response.message || "Backup created.");
+      if (!response?.started) {
+        pushToast(response.message || "Backup created.");
+        await load();
+        return;
+      }
+      pushToast(response.message || "Clinic backup started.");
+      const deadline = Date.now() + 180000;
+      let finished = null;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        const next = await api.getAdminBackups();
+        setData(next);
+        setError("");
+        const match = (next.backups || []).find((item) => item.id === response.backupId) || next.latestAttemptedBackup;
+        if (match && match.status !== "in_progress" && !next.activeJob) {
+          finished = match;
+          break;
+        }
+      }
+      if (!finished) {
+        setError("The clinic backup is still running. Refresh this page in a moment. Wi-Fi is not required to stay connected while Render finishes the job.");
+        return;
+      }
+      if (finished.status === "failed") {
+        const reason = finished.errorDetail || "Clinic backup failed.";
+        setError(reason);
+        pushToast(reason, "error");
+        return;
+      }
+      pushToast(
+        finished.limitedFileCoverage
+          ? "Database backup saved. Uploaded X-rays and PDFs were missing on this server and were not packed."
+          : "Backup created successfully."
+      );
       await load();
     } catch (createError) {
-      pushToast(createError.message, "error");
+      const dropped = /could not be completed|check the connection|failed to fetch/i.test(createError.message || "");
+      const message = dropped
+        ? "The backup request closed before the server answered. Refresh this page and read the latest attempt. That message is not a Wi-Fi outage."
+        : createError.message;
+      pushToast(message, "error");
       await load();
+      setError(message);
     } finally {
       setBusy("");
     }

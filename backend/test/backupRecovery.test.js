@@ -707,9 +707,19 @@ test("backup routes reject non-admin accounts and allow administrators", async (
   const admin = await startPortal("admin");
   try {
     const created = await fetch(`${admin.url}/backups`, { method: "POST" });
-    assert.equal(created.status, 201);
+    assert.ok(created.status === 201 || created.status === 202);
     const body = await created.json();
-    assert.equal(body.backup.status, "success");
+    let backup = body.backup;
+    if (created.status === 202) {
+      assert.equal(body.started, true);
+      for (let attempt = 0; attempt < 40 && (!backup || backup.status === "in_progress"); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        const listedWait = await fetch(`${admin.url}/backups`);
+        const overviewWait = await listedWait.json();
+        backup = (overviewWait.backups || []).find((item) => item.id === body.backupId) || overviewWait.latestAttemptedBackup;
+      }
+    }
+    assert.equal(backup.status, "success");
     assert.match(JSON.stringify(body), /^(?!.*JWT_SECRET).*$/);
 
     const listed = await fetch(`${admin.url}/backups`);
@@ -718,21 +728,21 @@ test("backup routes reject non-admin accounts and allow administrators", async (
     assert.equal(overview.availableCount, 1);
     assert.equal(overview.offsite.status, "Off-site Backup Not Configured");
 
-    const blockedPhrase = await fetch(`${admin.url}/backups/${body.backup.id}/restore`, {
+    const blockedPhrase = await fetch(`${admin.url}/backups/${backup.id}/restore`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ confirmation: "please", mode: "production" }),
     });
     assert.equal(blockedPhrase.status, 400);
 
-    const blocked = await fetch(`${admin.url}/backups/${body.backup.id}/restore`, {
+    const blocked = await fetch(`${admin.url}/backups/${backup.id}/restore`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ confirmation: "RESTORE", mode: "production" }),
     });
     assert.equal(blocked.status, 403);
 
-    const isolated = await fetch(`${admin.url}/backups/${body.backup.id}/restore`, {
+    const isolated = await fetch(`${admin.url}/backups/${backup.id}/restore`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "isolated" }),
@@ -741,7 +751,7 @@ test("backup routes reject non-admin accounts and allow administrators", async (
     const isolatedBody = await isolated.json();
     assert.equal(isolatedBody.isolated, true);
 
-    const download = await fetch(`${admin.url}/backups/${body.backup.id}/download`);
+    const download = await fetch(`${admin.url}/backups/${backup.id}/download`);
     assert.equal(download.status, 200);
     assert.ok((await download.arrayBuffer()).byteLength > 0);
   } finally {

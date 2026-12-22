@@ -129,8 +129,21 @@ function attachAdminBackupRoutes(router, { db }) {
   });
 
   router.post("/backups", async (req, res) => {
+    let startedId = null;
     try {
-      const backup = await backups.createBackup({ type: "manual", actor: req.admin });
+      const backup = await backups.createBackup({
+        type: "manual",
+        actor: req.admin,
+        onStarted(row) {
+          startedId = row?.id || null;
+          if (res.headersSent) return;
+          res.status(202).json({
+            started: true,
+            backupId: startedId,
+            message: "Clinic backup started. This page keeps checking until the archive is stored.",
+          });
+        },
+      });
       await audit(db, req, {
         action: "create_backup",
         targetType: "backup",
@@ -139,20 +152,28 @@ function attachAdminBackupRoutes(router, { db }) {
         result: "success",
         detail: `Manual backup stored (${backup.byteSize} bytes).`,
       });
-      return res.status(201).json({
-        message:
-          backup.fileCoverage?.status === "incomplete"
-            ? "Database backup saved. Uploaded X-rays and PDFs were missing on this server and were not packed. This is not a full file recovery."
-            : "Backup created successfully.",
-        backup,
-      });
+      if (!res.headersSent) {
+        return res.status(201).json({
+          message:
+            backup.fileCoverage?.status === "incomplete"
+              ? "Database backup saved. Uploaded X-rays and PDFs were missing on this server and were not packed. This is not a full file recovery."
+              : "Backup created successfully.",
+          backup,
+        });
+      }
+      return undefined;
     } catch (error) {
       await audit(db, req, {
         action: "create_backup",
         targetType: "backup",
+        targetId: startedId,
         result: "failed",
         detail: error.message,
       });
+      if (res.headersSent) {
+        console.error("Clinic backup failed after the page was told it started.", error.message);
+        return undefined;
+      }
       return sendServiceError(res, error, "Unable to create backup.");
     }
   });
