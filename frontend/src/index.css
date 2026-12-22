@@ -1585,6 +1585,8 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 .dashboard-page {
   display: grid;
   gap: 1.2rem;
+  min-width: 0;
+  overflow-x: clip;
 }
 
 .dashboard-welcome {
@@ -1754,7 +1756,8 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   display: grid;
   grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.18fr);
   align-items: stretch;
-  gap: 0.9rem;
+  gap: 0.9rem 1rem;
+  min-width: 0;
 }
 
 .dashboard-lower-grid > .glass-card {
@@ -1762,6 +1765,12 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   flex-direction: column;
   min-width: 0;
   height: 100%;
+}
+
+.dashboard-lower-grid > .dashboard-footnote {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0.1rem 0.1rem 0;
 }
 
 .patient-queue-ticket {
@@ -2067,7 +2076,8 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 }
 
 .wellness-card,
-.quick-actions-card {
+.quick-actions-card,
+.dashboard-updates-card {
   padding: 1.35rem;
 }
 
@@ -2195,9 +2205,9 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 .quick-actions {
   display: grid;
   flex: 1;
-  align-content: stretch;
-  gap: 0.55rem;
-  margin-top: 1rem;
+  align-content: space-evenly;
+  gap: 0.35rem;
+  margin-top: 0.85rem;
 }
 
 .quick-action {
@@ -2206,8 +2216,8 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   align-items: center;
   gap: 0.7rem;
   width: 100%;
-  min-height: 3.35rem;
-  padding: 0.7rem 0.65rem;
+  min-height: 3.1rem;
+  padding: 0.55rem 0.2rem;
   border: 1px solid transparent;
   border-radius: 12px;
   color: var(--text);
@@ -2256,13 +2266,24 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   padding: 0.72rem 0.15rem;
 }
 
-.dashboard-updates-card__row strong,
+.dashboard-updates-card__row strong {
+  overflow: hidden;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dashboard-updates-card__row small {
-  overflow: visible;
-  white-space: normal;
-  text-overflow: unset;
-  overflow-wrap: anywhere;
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.65rem;
   line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .dashboard-updates-card__actions {
@@ -2279,7 +2300,7 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.2rem 0.35rem;
+  padding: 0.15rem 0.2rem 0.35rem;
   color: var(--text-muted);
   font-size: 0.72rem;
 }
@@ -5052,7 +5073,15 @@ body:has(.fab-menu.is-open) .patient-assistant__panel {
     flex-wrap: wrap;
     gap: .65rem;
   }
-  .wellness-card, .quick-actions-card { padding: 1.05rem; }
+  .dashboard-updates-card__row strong,
+  .dashboard-updates-card__row small {
+    display: block;
+    overflow: visible;
+    white-space: normal;
+    text-overflow: unset;
+    -webkit-line-clamp: unset;
+  }
+  .wellness-card, .quick-actions-card, .dashboard-updates-card { padding: 1.05rem; }
   .time-slots { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .booking-medical-docs__fields { grid-template-columns: 1fr; }
   .booking-file-row {

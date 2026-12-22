@@ -25,6 +25,13 @@ test("Patient Dashboard no longer shows the book-a-visit banner or check-in card
   assert.doesNotMatch(skeleton, /patient-checkin-card/);
 });
 
+test("Patient Dashboard footer stays under the two cards and links to profile", () => {
+  assert.match(dashboard, /Thoughtful care, designed to feel clear and unhurried/);
+  assert.match(dashboard, /Review your profile/);
+  assert.match(dashboard, /navigate\("\/profile"\)/);
+  assert.match(css, /\.dashboard-lower-grid > \.dashboard-footnote \{[\s\S]*grid-column: 1 \/ -1;/);
+});
+
 test("Patient Dashboard still shows next visit, queue ticket, and waiting time", () => {
   assert.match(dashboard, /next-visit-card/);
   assert.match(dashboard, /PatientQueueTicket/);
@@ -38,7 +45,7 @@ test("Patient Dashboard balances quick actions and notification updates", () => 
   assert.match(dashboard, /dashboard-updates-card/);
   assert.match(dashboard, /dashboard-updates-card__actions/);
   assert.match(css, /\.dashboard-lower-grid \{[\s\S]*align-items: stretch;/);
-  assert.match(css, /\.dashboard-updates-card__row strong,[\s\S]*white-space: normal;/);
+  assert.match(css, /\.dashboard-updates-card__row small \{[\s\S]*-webkit-line-clamp: 2;/);
   assert.doesNotMatch(dashboard, /staff-heading-actions/);
 });
 

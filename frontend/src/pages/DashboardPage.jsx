@@ -360,14 +360,14 @@ export function DashboardPage() {
             </button>
           </div>
         </article>
-      </section>
 
-      <section className="dashboard-footnote">
-        <div>
-          <Sparkles size={17} />
-          <span>Thoughtful care, designed to feel clear and unhurried.</span>
-        </div>
-        <DetailLink onClick={() => navigate("/profile")}>Review your profile</DetailLink>
+        <section className="dashboard-footnote">
+          <div>
+            <Sparkles size={17} />
+            <span>Thoughtful care, designed to feel clear and unhurried.</span>
+          </div>
+          <DetailLink onClick={() => navigate("/profile")}>Review your profile</DetailLink>
+        </section>
       </section>
     </div>
   );
