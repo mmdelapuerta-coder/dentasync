@@ -25,9 +25,9 @@ test("HMO Verification is removed from Staff sidebar and mobile Menu", () => {
 });
 
 test("Patient Book Appointment still offers HMO coverage", () => {
-  assert.match(patientBooking, /Will you be using an HMO\?/);
+  assert.match(patientBooking, /With HMO/);
   assert.match(patientBooking, /value="hmo"/);
-  assert.match(patientBooking, /Yes, I have HMO coverage/);
+  assert.match(patientBooking, /Without HMO \/ Self-paying/);
   assert.match(patientBooking, /coverageType === "hmo"/);
 });
 

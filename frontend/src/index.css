@@ -2038,7 +2038,7 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 
 @media (max-width: 390px) {
   .patient-queue-ticket {
-    padding: 16px;
+    padding: 1rem 0.95rem;
   }
   .patient-queue-board__header {
     flex-direction: column;
