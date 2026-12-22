@@ -219,7 +219,7 @@
 .portal-shell .family-page,
 .portal-shell .assistant-page {
   display: grid;
-  gap: 1.25rem;
+  gap: 1.2rem;
 }
 
 .portal-shell .dashboard-welcome p {
@@ -239,34 +239,6 @@
 
 .portal-shell .next-visit-card:hover {
   box-shadow: 0 24px 40px rgba(69, 33, 100, 0.3);
-}
-
-.portal-shell .patient-checkin-card {
-  margin-top: 0;
-  padding: 1.25rem 1.3rem;
-}
-
-.portal-shell .patient-checkin-card .card-heading {
-  align-items: flex-start;
-  gap: 0.65rem;
-}
-
-.portal-shell .patient-checkin-card .card-heading h2 {
-  font-size: 1.15rem;
-}
-
-.portal-shell .patient-checkin-card .card-heading p {
-  max-width: 40rem;
-  margin-top: 0.28rem;
-  color: var(--text-muted);
-  font-size: 0.82rem;
-  line-height: 1.5;
-  font-weight: 500;
-}
-
-.portal-shell .patient-checkin-card__actions {
-  margin-top: 1rem;
-  align-items: stretch;
 }
 
 .portal-shell .metric-card {

@@ -89,11 +89,6 @@ function Cards({ portal }) {
           <Line className="skeleton-line--text skeleton-line--on-brand" />
         </div>
       </section>
-      <section className="glass-card patient-checkin-card">
-        <Line className="skeleton-line--eyebrow" />
-        <Line className="skeleton-line--title" />
-        <Line className="skeleton-line--text" />
-      </section>
       <section className="metrics-grid">
         {Array.from({ length: 4 }, (_, index) => (
           <article className="metric-card" key={index}>

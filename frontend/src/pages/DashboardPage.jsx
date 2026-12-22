@@ -14,7 +14,6 @@ import {
 import { api } from "../api";
 import { useAuth } from "../useAuth";
 import { DetailLink, ErrorState, LoadingState } from "../components/UI";
-import { PatientQrCheckInScanner } from "../components/PatientQrCheckInScanner";
 import { DashboardLiveQueue } from "../components/DashboardLiveQueue";
 import { PatientQueueTicket } from "../components/PatientQueueTicket";
 import { getPatientNotificationTarget } from "../patientNotificationNav";
@@ -206,44 +205,7 @@ export function DashboardPage() {
             View appointment <ArrowRight size={17} />
           </button>
         </section>
-      ) : (
-        <section className="next-visit-card next-visit-card--empty">
-          <div className="next-visit-card__sparkle">
-            <CalendarDays size={26} />
-          </div>
-          <div className="next-visit-card__content">
-            <span className="eyebrow eyebrow--light">Your care, on your schedule</span>
-            <h2>Ready when you are</h2>
-            <p>Reserve your next dental visit in a few thoughtful steps.</p>
-          </div>
-          <button className="button button--light" onClick={() => navigate("/appointments/book")}>
-            Book a visit <ArrowRight size={17} />
-          </button>
-        </section>
-      )}
-
-      <section className="glass-card patient-checkin-card">
-        <div className="card-heading">
-          <div>
-            <span className="eyebrow">Clinic arrival</span>
-            <h2>Check-In</h2>
-            <p>
-              At the clinic, tap your RFID card or scan the staff-generated QR.
-            </p>
-          </div>
-        </div>
-        <div className="patient-checkin-card__actions">
-          <PatientQrCheckInScanner
-            onCheckedIn={() => {
-              loadDashboard();
-              navigate("/queue");
-            }}
-          />
-          <button className="button button--secondary" onClick={() => navigate("/queue")}>
-            View queue status <ArrowRight size={16} />
-          </button>
-        </div>
-      </section>
+      ) : null}
 
       {dashboard.queue ? (
         <PatientQueueTicket
