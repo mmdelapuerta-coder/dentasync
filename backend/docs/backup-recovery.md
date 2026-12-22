@@ -17,7 +17,7 @@ Older .dsb archives that stored table JSON without packed file bytes remain rest
 
 If the API host is missing referenced X-rays or PDFs (common on Render’s ephemeral disk), **Create .dsb** still stores the database and marks coverage **incomplete**. That archive is not a full file recovery. Production restore of an incomplete archive stays blocked. Isolated restore can still drill table data.
 
-After this release, successful uploads and generated prescription PDFs are also copied into `clinic_upload_blobs` (Postgres BYTEA, 8 MiB cap). A later `.dsb` can pack those bytes even if the Render disk was wiped. Files that disappeared **before** this table existed cannot be reconstructed. Inner `pg_dump` in a `.dsb` uses the same host/user/ssl connection as **Create PostgreSQL backup**.
+After this release, successful uploads and generated prescription PDFs are also copied into `clinic_upload_blobs` (Postgres BYTEA, 8 MiB cap). A later `.dsb` can pack those bytes even if the Render disk was wiped. Files that disappeared **before** this table existed cannot be reconstructed. Inner `pg_dump` in a `.dsb` uses the same host/user/ssl connection as **Create PostgreSQL backup**, and streams stdout through gzip so a clinic-sized dump is not cut off by Node’s default maxBuffer.
 
 Downloading a `.dsb` from Admin saves a **ZIP** (`README.txt`, `MANIFEST.json`, `archive.dsb.gz`). Windows Explorer can open the ZIP. Restore still uses Backup & Recovery; do not open `archive.dsb.gz` in Word or Photos. Older gzip-only `.dsb` files remain restorable.
 
