@@ -875,6 +875,7 @@ function createBackupRecoveryService({
             status: pgDump.status,
             reason: pgDump.reason || null,
             postgresVersion: pgDump.postgresVersion || null,
+            format: pgDump.format || null,
             sqlGzipBase64: pgDump.sqlGzipBase64 || null,
           },
         };
