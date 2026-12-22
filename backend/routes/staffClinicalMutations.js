@@ -1,11 +1,14 @@
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const multer = require("multer");
 const clinicalPatients = require("../services/clinicalPatients");
 const patientData = require("../services/patientData");
 const recordAccess = require("../services/recordAccess");
 const medicalDocuments = require("../services/medicalDocuments");
+const { rememberFromFile } = require("../services/clinicUploadBlobs");
 const { writeAdminAudit } = require("../services/adminAudit");
 const { isReviewableQueueStatus } = require("../services/queueStatuses");
 const { finalizeNeedsReviewVisit } = require("../services/queueDayClosure");
@@ -13,6 +16,8 @@ const { safeRecalculateQueueWaitEstimates } = require("../services/queueWaitPred
 const { markQueueServingStarted, recordTreatmentStart } = require("../services/treatmentDuration");
 
 const DEFAULT_UPLOAD_DIR = path.join(process.cwd(), "uploads", "patient-portal");
+const XRAY_UPLOAD_TYPES = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
+const XRAY_MAX_BYTES = 5 * 1024 * 1024;
 
 function stringValue(value, maxLength = 500) {
   if (typeof value !== "string") return null;
@@ -81,8 +86,26 @@ async function assertStaffCanMutateTreatment(db, recordId, treatmentId, branchId
   return row;
 }
 
-function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord, scheduleApproachingQueueSms }) {
+function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord, scheduleApproachingQueueSms, notifyStaff = async () => {} }) {
   const uploadDirectory = DEFAULT_UPLOAD_DIR;
+  fs.mkdirSync(uploadDirectory, { recursive: true });
+  const xrayUpload = multer({
+    storage: multer.diskStorage({
+      destination: (_req, _file, callback) => callback(null, uploadDirectory),
+      filename: (_req, file, callback) => {
+        const extension = path.extname(file.originalname || "").toLowerCase();
+        const safeExt = [".pdf", ".jpg", ".jpeg", ".png", ".webp"].includes(extension) ? extension : "";
+        callback(null, `${crypto.randomUUID()}${safeExt}`);
+      },
+    }),
+    limits: { fileSize: XRAY_MAX_BYTES, files: 1 },
+    fileFilter: (_req, file, callback) => {
+      if (!XRAY_UPLOAD_TYPES.has(file.mimetype)) {
+        return callback(new Error("Only PDF, JPG, PNG, and WEBP x-ray files are accepted."));
+      }
+      callback(null, true);
+    },
+  });
 
   router.post("/patients/:id/treatments", async (req, res) => {
     const recordId = Number.parseInt(req.params.id, 10);
@@ -536,6 +559,169 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord, 
     return res.status(403).json({
       message: "Cross-branch record access is limited to dentists and authorizing administrators.",
     });
+  });
+
+  router.post("/patients/:id/xrays", (req, res) => {
+    xrayUpload.single("xray")(req, res, async (uploadError) => {
+      if (uploadError) {
+        if (req.file?.path) fs.unlink(req.file.path, () => {});
+        const tooLarge = uploadError.code === "LIMIT_FILE_SIZE";
+        return res.status(400).json({
+          message: tooLarge
+            ? "X-ray files must be 5 MB or smaller."
+            : uploadError.message || "Choose a PDF, JPG, PNG, or WEBP x-ray file.",
+        });
+      }
+      if (!req.file) {
+        return res.status(400).json({ message: "Choose a PDF, JPG, PNG, or WEBP x-ray file." });
+      }
+      const recordId = Number.parseInt(req.params.id, 10);
+      if (!Number.isSafeInteger(recordId) || recordId <= 0) {
+        fs.unlink(req.file.path, () => {});
+        return res.status(400).json({ message: "A valid patient record ID is required." });
+      }
+      try {
+        const opened = await requireStaffEligibleRecord(req, recordId);
+        const linkedUserId = opened.detail.record.linkedUserId;
+        if (!linkedUserId) {
+          fs.unlink(req.file.path, () => {});
+          return res.status(409).json({
+            message: "X-ray uploads need a linked patient account for this record.",
+          });
+        }
+        const documentId = crypto.randomUUID();
+        const originalName = String(req.file.originalname || "x-ray").replace(/[\r\n"]/g, "").slice(0, 200);
+        try {
+          await db.query(
+            `INSERT INTO patient_portal_documents (
+               id, user_id, document_type, original_name, stored_name, mime_type, byte_size, originating_branch_id
+             ) VALUES ($1, $2, 'xray', $3, $4, $5, $6, $7)`,
+            [
+              documentId,
+              String(linkedUserId),
+              originalName,
+              req.file.filename,
+              req.file.mimetype,
+              req.file.size,
+              opened.branchId,
+            ]
+          );
+        } catch (columnError) {
+          if (columnError?.code !== "42703") throw columnError;
+          await db.query(
+            `INSERT INTO patient_portal_documents (
+               id, user_id, document_type, original_name, stored_name, mime_type, byte_size
+             ) VALUES ($1, $2, 'xray', $3, $4, $5, $6)`,
+            [
+              documentId,
+              String(linkedUserId),
+              originalName,
+              req.file.filename,
+              req.file.mimetype,
+              req.file.size,
+            ]
+          );
+        }
+        rememberFromFile(db, {
+          relativePath: `uploads/patient-portal/${req.file.filename}`,
+          filePath: req.file.path,
+        }).catch(() => {});
+        writeAdminAudit(db, {
+          actorId: String(req.staff.id),
+          actorName: staffName(req),
+          actorRole: "staff",
+          action: "X-ray Uploaded",
+          targetType: "patient_document",
+          targetId: documentId,
+          targetLabel: originalName,
+          result: "success",
+          detail: `Patient record ${recordId}. Branch ${opened.branchId}.`,
+          ipAddress: req.ip || null,
+        }).catch(() => {});
+        Promise.resolve(
+          notifyStaff({
+            type: "document",
+            title: "X-ray upload",
+            body: "Staff uploaded an x-ray for a patient record.",
+            entityType: "document",
+            entityId: documentId,
+            branchId: opened.branchId,
+          })
+        ).catch(() => {});
+        return res.status(201).json({
+          message: "X-ray saved to this patient record.",
+          document: {
+            id: documentId,
+            name: originalName,
+            mimeType: req.file.mimetype,
+            size: req.file.size,
+            documentType: "xray",
+            uploadedAt: new Date().toISOString(),
+          },
+        });
+      } catch (error) {
+        if (req.file?.path) fs.unlink(req.file.path, () => {});
+        if (error.status) return res.status(error.status).json({ message: error.message });
+        console.error("Staff x-ray upload error:", error.message);
+        return res.status(500).json({ message: "Unable to save the x-ray." });
+      }
+    });
+  });
+
+  router.get("/patients/:id/xrays/:documentId/download", async (req, res) => {
+    const recordId = Number.parseInt(req.params.id, 10);
+    if (!Number.isSafeInteger(recordId) || recordId <= 0) {
+      return res.status(400).json({ message: "A valid patient record ID is required." });
+    }
+    try {
+      const opened = await requireStaffEligibleRecord(req, recordId);
+      const linkedUserId = opened.detail.record.linkedUserId;
+      if (!linkedUserId) return res.status(404).json({ message: "Document not found." });
+      let result;
+      try {
+        result = await db.query(
+          `SELECT original_name, stored_name, mime_type, originating_branch_id
+           FROM patient_portal_documents
+           WHERE id = $1 AND user_id = $2 AND document_type = 'xray'
+           LIMIT 1`,
+          [req.params.documentId, String(linkedUserId)]
+        );
+      } catch (error) {
+        if (error.code !== "42703") throw error;
+        result = await db.query(
+          `SELECT original_name, stored_name, mime_type
+           FROM patient_portal_documents
+           WHERE id = $1 AND user_id = $2 AND document_type = 'xray'
+           LIMIT 1`,
+          [req.params.documentId, String(linkedUserId)]
+        );
+      }
+      const document = result.rows[0];
+      if (!document) return res.status(404).json({ message: "Document not found." });
+      const origin = document.originating_branch_id;
+      if (origin != null && origin !== "" && String(origin) !== String(opened.branchId)) {
+        return res.status(404).json({ message: "Document not found." });
+      }
+      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, document.stored_name);
+      if (!filePath || !fs.existsSync(filePath)) {
+        return res.status(404).json({ message: "Document file is unavailable." });
+      }
+      const safeName = String(document.original_name || "x-ray").replace(/[\r\n"]/g, "");
+      const mime = XRAY_UPLOAD_TYPES.has(String(document.mime_type || "").toLowerCase())
+        ? document.mime_type
+        : "application/octet-stream";
+      const inline =
+        String(req.query.inline || "").toLowerCase() === "1" ||
+        String(req.query.disposition || "").toLowerCase() === "inline";
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("Content-Type", mime);
+      res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${safeName}"`);
+      return res.sendFile(filePath);
+    } catch (error) {
+      if (error.status) return res.status(error.status).json({ message: error.message });
+      return res.status(500).json({ message: "Unable to download the x-ray." });
+    }
   });
 
   router.get("/patients/:id/medical-documents/:documentId/download", async (req, res) => {

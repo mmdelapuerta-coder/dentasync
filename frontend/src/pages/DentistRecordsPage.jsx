@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   BadgeCheck,
+  Banknote,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
@@ -9,6 +10,7 @@ import {
   HeartPulse,
   KeyRound,
   Plus,
+  ScanLine,
   Search,
   ShieldCheck,
   UserRound,
@@ -31,6 +33,7 @@ import { matchesNotificationFocus } from "../notificationFocus";
 import { useAuth } from "../useAuth";
 import { PatientRecordSectionSelect } from "../components/PatientRecordCards";
 import { PatientRegistryPicker } from "../components/PatientRegistryPicker";
+import { StaffStatusBadge } from "../components/StaffUI";
 
 const emptyForm = {
   firstName: "",
@@ -417,6 +420,11 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
     reviewDocument: isStaff ? api.reviewStaffMedicalDocument : api.reviewDentistMedicalDocument,
     chart: isStaff ? api.getStaffDentalChart : api.getDentistDentalChart,
     reviewVisit: isStaff ? api.reviewStaffQueueVisit : api.reviewDentistQueueVisit,
+    payments: isStaff ? api.getStaffPatientPayments : null,
+    listXrays: isStaff ? api.getStaffXrays : null,
+    uploadXray: isStaff ? api.uploadStaffXray : null,
+    viewXray: isStaff ? api.viewStaffXray : null,
+    downloadXray: isStaff ? api.downloadStaffXray : null,
   };
   const navigate = useNavigate();
   const { patientId } = useParams();
@@ -461,6 +469,27 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
   const [recordSection, setRecordSection] = useState(null);
   const [reviewVisit, setReviewVisit] = useState(null);
   const [reviewingOutcome, setReviewingOutcome] = useState("");
+  const [payments, setPayments] = useState([]);
+  const [xrays, setXrays] = useState([]);
+  const [xrayBusy, setXrayBusy] = useState(false);
+  const xrayInputRef = useRef(null);
+  const recordMenu = isStaff
+    ? [
+        ...RECORD_MENU,
+        {
+          id: "payments",
+          title: "Payment Information",
+          description: "View amount, date, and status from clinic billing",
+          icon: Banknote,
+        },
+        {
+          id: "xrays",
+          title: "X-rays",
+          description: "Upload and review X-ray files for this patient",
+          icon: ScanLine,
+        },
+      ]
+    : RECORD_MENU;
 
   const load = useCallback(async (options = {}) => {
     try {
@@ -550,6 +579,26 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
       setMedicalDocuments([]);
       setMedicalDocumentsMessage("");
     }
+    if (isStaff && recordsApi.payments) {
+      try {
+        const paymentResponse = await recordsApi.payments(recordId, { silent: true });
+        setPayments(paymentResponse.payments || []);
+      } catch {
+        setPayments([]);
+      }
+    } else {
+      setPayments([]);
+    }
+    if (isStaff && recordsApi.listXrays) {
+      try {
+        const xrayResponse = await recordsApi.listXrays(recordId, { silent: true });
+        setXrays(xrayResponse.xrays || []);
+      } catch {
+        setXrays([]);
+      }
+    } else {
+      setXrays([]);
+    }
     return response;
   }, []);
 
@@ -592,6 +641,56 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
     });
   }
 
+  async function viewXray(document) {
+    setError("");
+    try {
+      const file = await recordsApi.viewXray(detail.patient.id, document);
+      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+      const objectUrl = URL.createObjectURL(file.blob);
+      previewUrlRef.current = objectUrl;
+      setDocumentPreview({
+        document: {
+          ...document,
+          mimeType: file.mimeType || document.mimeType,
+          filename: file.filename || document.name,
+        },
+        objectUrl,
+        error: "",
+      });
+    } catch (viewError) {
+      setDocumentPreview({
+        document,
+        objectUrl: "",
+        error: viewError.message || "This X-ray could not be opened.",
+      });
+    }
+  }
+
+  function downloadXray(document) {
+    recordsApi.downloadXray(detail.patient.id, document).catch((downloadError) => {
+      setError(downloadError.message);
+    });
+  }
+
+  async function uploadXray(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !detail?.patient?.id || !recordsApi.uploadXray) return;
+    setXrayBusy(true);
+    setError("");
+    setSuccess("");
+    try {
+      const response = await recordsApi.uploadXray(detail.patient.id, file);
+      setSuccess(response.message || "X-ray saved to this patient record.");
+      const xrayResponse = await recordsApi.listXrays(detail.patient.id, { silent: true });
+      setXrays(xrayResponse.xrays || []);
+    } catch (uploadError) {
+      setError(uploadError.message);
+    } finally {
+      setXrayBusy(false);
+    }
+  }
+
   useEffect(() => {
     return () => {
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
@@ -608,6 +707,8 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
       setDetail(null);
       setMedicalDocuments([]);
       setMedicalDocumentsMessage("");
+      setPayments([]);
+      setXrays([]);
       return undefined;
     }
     let cancelled = false;
@@ -1251,7 +1352,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
             <PatientRecordSectionSelect
               value={recordSection}
               onChange={setRecordSection}
-              options={RECORD_MENU}
+              options={recordMenu}
             />
             <div className="dentist-record-identity__actions">
               {!isStaff && hasRestrictedCrossBranchHistory(detail) ? (
@@ -1328,7 +1429,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
 
           {!recordSection ? (
             <nav className="profile-menu" aria-label="Patient record sections">
-              {RECORD_MENU.map((item) => {
+              {recordMenu.map((item) => {
                 const Icon = item.icon;
                 return (
                   <button
@@ -2143,6 +2244,130 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
             }
           />
           </>
+          ) : null}
+
+          {isStaff && (recordSection === "payments" || recordSection === "clinical") ? (
+            <section className="glass-card profile-section staff-record-payments">
+              <div className="card-heading">
+                <div>
+                  <span className="eyebrow">Clinic billing</span>
+                  <h2>Payment Information</h2>
+                </div>
+              </div>
+              {payments.length ? (
+                <div className="table-wrap">
+                  <table className="data-table staff-record-payments__table">
+                    <thead>
+                      <tr>
+                        <th>Service</th>
+                        <th>Amount</th>
+                        <th>Paid</th>
+                        <th>Status</th>
+                        <th>Date</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {payments.map((payment) => (
+                        <tr key={`${payment.source || "row"}-${payment.id}`}>
+                          <td data-label="Service">
+                            <strong>{payment.serviceName || payment.invoiceCode || "Payment"}</strong>
+                          </td>
+                          <td data-label="Amount">{formatMoney(payment.amount)}</td>
+                          <td data-label="Paid">{formatMoney(payment.amountPaid)}</td>
+                          <td data-label="Status">
+                            <StaffStatusBadge status={payment.paymentStatus} />
+                          </td>
+                          <td data-label="Date">
+                            {payment.invoiceDate ? formatDentistDate(payment.invoiceDate) : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="muted-copy staff-record-empty">No payment records for this patient.</p>
+              )}
+            </section>
+          ) : null}
+
+          {isStaff && (recordSection === "xrays" || recordSection === "clinical") ? (
+            <section className="glass-card profile-section dentist-xray-section">
+              <div className="card-heading uploaded-files-folder__heading">
+                <div>
+                  <span className="eyebrow">Imaging</span>
+                  <h2>X-rays</h2>
+                </div>
+                <div className="dentist-xray-section__actions">
+                  <input
+                    ref={xrayInputRef}
+                    type="file"
+                    accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
+                    hidden
+                    onChange={uploadXray}
+                  />
+                  <button
+                    type="button"
+                    className="button button--primary button--compact"
+                    disabled={xrayBusy}
+                    onClick={() => xrayInputRef.current?.click()}
+                  >
+                    {xrayBusy ? "Uploading…" : "Upload X-ray"}
+                  </button>
+                </div>
+              </div>
+              <p className="muted-copy">PDF, JPG, PNG, or WEBP. Files stay on this patient record after reload.</p>
+              {xrays.length ? (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>File</th>
+                        <th>Uploaded</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {xrays.map((document) => (
+                        <tr key={document.id}>
+                          <td data-label="File">
+                            <strong>{document.name || "X-ray"}</strong>
+                          </td>
+                          <td data-label="Uploaded">
+                            {document.uploadedAt
+                              ? new Intl.DateTimeFormat("en-US", {
+                                  dateStyle: "medium",
+                                  timeStyle: "short",
+                                }).format(new Date(document.uploadedAt))
+                              : "—"}
+                          </td>
+                          <td data-label="Actions">
+                            <div className="dental-docs-actions">
+                              <button
+                                type="button"
+                                className="button button--primary button--compact"
+                                onClick={() => viewXray(document)}
+                              >
+                                View
+                              </button>
+                              <button
+                                type="button"
+                                className="button button--secondary button--compact"
+                                onClick={() => downloadXray(document)}
+                              >
+                                Download
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="muted-copy staff-record-empty">No X-rays have been uploaded for this patient.</p>
+              )}
+            </section>
           ) : null}
         </div>
       ) : null}

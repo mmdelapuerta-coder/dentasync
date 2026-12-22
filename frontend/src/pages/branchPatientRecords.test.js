@@ -16,6 +16,10 @@ test("patient record screens clear cached rows when the assigned branch changes"
   assert.match(staff, /DentistRecordsPage/);
   assert.match(dentist, /dentasync-branch-change/);
   assert.match(dentist, /recordsPath/);
+  assert.match(dentist, /Payment Information/);
+  assert.match(dentist, /dentist-xray-section/);
+  assert.match(dentist, /uploadStaffXray/);
   assert.doesNotMatch(staffLayout, /\/dentist\/patient-records/);
   assert.doesNotMatch(staffLayout, /Request Record Access/);
+  assert.doesNotMatch(staffLayout, /\/dentist\/dashboard/);
 });

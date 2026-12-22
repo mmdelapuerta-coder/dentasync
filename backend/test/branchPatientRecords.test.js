@@ -64,6 +64,7 @@ test("Staff lists patients with booked appointments at their assigned branch; de
     ALTER TABLE clinic_patient_treatments ADD COLUMN IF NOT EXISTS diagnosis_notes TEXT;
     ALTER TABLE clinic_patient_treatments ADD COLUMN IF NOT EXISTS amount_charged NUMERIC(10,2) DEFAULT 0;
     ALTER TABLE clinic_patient_treatments ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(10,2) DEFAULT 0;
+    ALTER TABLE patient_portal_documents ADD COLUMN IF NOT EXISTS originating_branch_id BIGINT;
     CREATE TABLE IF NOT EXISTS admin_portal_dentist_profiles (
       user_id TEXT PRIMARY KEY,
       specialization TEXT,
@@ -86,6 +87,8 @@ test("Staff lists patients with booked appointments at their assigned branch; de
     );
   `);
   await db.query(sqlFile("026_queue_wait_estimates.sql")).catch(() => {});
+  await db.query(sqlFile("010_create_staff_operations.sql")).catch(() => {});
+  await db.query(`ALTER TABLE staff_portal_invoices ADD COLUMN IF NOT EXISTS branch_id BIGINT`).catch(() => {});
   await db.query(sqlFile("016_staff_walkin_qr.sql"));
   await applyClinicBranchSchema(db);
   await applyBranchOperationSchema(db);
@@ -195,16 +198,24 @@ test("Staff lists patients with booked appointments at their assigned branch; de
   const { jwtSecret } = resolveAppSecrets(process.env);
   const tokenFor = (id, role) => jwt.sign({ id: String(id), role }, jwtSecret, { expiresIn: "1h" });
 
-  async function request(method, urlPath, { token, body, headers = {} } = {}) {
+  async function request(method, urlPath, { token, body, headers = {}, form } = {}) {
     const response = await fetch(`${base}${urlPath}`, {
       method,
       headers: {
-        "content-type": "application/json",
+        ...(form ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: form || (body ? JSON.stringify(body) : undefined),
     });
+    const contentType = response.headers.get("content-type") || "";
+    if (!contentType.includes("application/json")) {
+      return {
+        status: response.status,
+        body: Buffer.from(await response.arrayBuffer()),
+        contentType,
+      };
+    }
     const text = await response.text();
     let parsed = {};
     try {
@@ -286,6 +297,63 @@ test("Staff lists patients with booked appointments at their assigned branch; de
   const xrayAllow = await request("GET", `/api/staff/patients/${recordA}/xrays`, { token: tStaffA });
   assert.equal(xrayAllow.status, 200, JSON.stringify(xrayAllow.body));
   assert.ok(Array.isArray(xrayAllow.body.xrays));
+
+  await db.query(
+    `INSERT INTO staff_portal_invoices (
+       invoice_code, patient_user_id, patient_name, service_name, amount, amount_paid, payment_status, branch_id
+     ) VALUES
+       ('INV-A-1', $1, 'Alpha Scope', 'Cleaning', 1500, 500, 'partially_paid', $2),
+       ('INV-B-1', $3, 'Bravo Scope', 'Filling', 2000, 0, 'pending', $4)`,
+    [String(patientA), branchA, String(patientB), branchBId]
+  );
+  const payAllow = await request("GET", `/api/staff/patients/${recordA}/payments`, { token: tStaffA });
+  assert.equal(payAllow.status, 200, JSON.stringify(payAllow.body));
+  assert.equal((payAllow.body.payments || [])[0]?.serviceName, "Cleaning");
+  assert.equal(Number((payAllow.body.payments || [])[0]?.amount), 1500);
+  assert.equal((payAllow.body.payments || [])[0]?.paymentStatus, "partially_paid");
+  const payDeny = await request("GET", `/api/staff/patients/${recordB}/payments`, { token: tStaffA });
+  assert.equal(payDeny.status, 404);
+  assert.equal(payDeny.body.payments, undefined);
+  assert.equal(JSON.stringify(payDeny.body).includes("Bravo"), false);
+  assert.equal(JSON.stringify(payDeny.body).includes("INV-B-1"), false);
+
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const localXray = new FormData();
+  localXray.append("xray", new Blob([jpeg], { type: "image/jpeg" }), "bitewing.jpg");
+  const xrayUpload = await request("POST", `/api/staff/patients/${recordA}/xrays`, {
+    token: tStaffA,
+    form: localXray,
+  });
+  assert.equal(xrayUpload.status, 201, JSON.stringify(xrayUpload.body));
+  assert.equal(xrayUpload.body.document?.name, "bitewing.jpg");
+  const listedXrays = await request("GET", `/api/staff/patients/${recordA}/xrays`, { token: tStaffA });
+  assert.equal((listedXrays.body.xrays || []).some((row) => row.name === "bitewing.jpg"), true);
+  const xrayId = listedXrays.body.xrays.find((row) => row.name === "bitewing.jpg").id;
+  const xrayDownload = await request("GET", `/api/staff/patients/${recordA}/xrays/${xrayId}/download`, {
+    token: tStaffA,
+  });
+  assert.equal(xrayDownload.status, 200);
+  assert.ok(Buffer.isBuffer(xrayDownload.body) && xrayDownload.body.length > 0);
+  const remoteXray = new FormData();
+  remoteXray.append("xray", new Blob([jpeg], { type: "image/jpeg" }), "other-branch.jpg");
+  const xrayUploadDeny = await request("POST", `/api/staff/patients/${recordB}/xrays`, {
+    token: tStaffA,
+    form: remoteXray,
+  });
+  assert.equal(xrayUploadDeny.status, 404);
+  const xrayDownloadDeny = await request(
+    "GET",
+    `/api/staff/patients/${recordB}/xrays/${xrayId}/download`,
+    { token: tStaffA }
+  );
+  assert.equal(xrayDownloadDeny.status, 404);
+  const badXray = new FormData();
+  badXray.append("xray", new Blob([Buffer.from("not-an-image")], { type: "text/plain" }), "notes.txt");
+  const xrayTypeDeny = await request("POST", `/api/staff/patients/${recordA}/xrays`, {
+    token: tStaffA,
+    form: badXray,
+  });
+  assert.equal(xrayTypeDeny.status, 400);
 
   const treatAllow = await request("GET", `/api/staff/patients/${recordA}/treatments`, { token: tStaffA });
   assert.equal(treatAllow.status, 200, JSON.stringify(treatAllow.body));

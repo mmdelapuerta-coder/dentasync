@@ -1777,6 +1777,7 @@ function createStaffPortalRouter({
     db,
     requireStaffEligibleRecord,
     scheduleApproachingQueueSms,
+    notifyStaff,
   });
 
   router.patch("/patients/:id/treatments/:treatmentId", async (req, res) => {
@@ -2115,6 +2116,61 @@ function createStaffPortalRouter({
         return res.status(error.status).json({ message: error.message });
       }
       return res.status(500).json({ message: "Unable to load treatments." });
+    }
+  });
+
+  router.get("/patients/:id/payments", async (req, res) => {
+    const recordId = Number.parseInt(req.params.id, 10);
+    if (!Number.isSafeInteger(recordId) || recordId <= 0) {
+      return res.status(400).json({ message: "A valid patient record ID is required." });
+    }
+    try {
+      const opened = await requireStaffEligibleRecord(req, recordId);
+      const branchId = opened.branchId;
+      const linkedUserId = opened.detail.record.linkedUserId;
+      let invoices = [];
+      if (linkedUserId) {
+        try {
+          await ensureInvoiceBranchColumn(db);
+          const result = await db.query(
+            `SELECT invoice.*
+             FROM staff_portal_invoices AS invoice
+             WHERE ${invoiceAtBranchSql("invoice", 1)}
+               AND invoice.patient_user_id = $2
+             ORDER BY invoice.invoice_date DESC, invoice.id DESC
+             LIMIT 100`,
+            [branchId, String(linkedUserId)]
+          );
+          invoices = result.rows.map(mapInvoice);
+        } catch (billingError) {
+          if (!isMissingRelation(billingError)) throw billingError;
+          invoices = [];
+        }
+      }
+      const treatments = (opened.detail.treatments || [])
+        .filter((record) => recordAccess.staffCanViewTreatment(record, branchId))
+        .map((record) => {
+          const payment = patientData.paymentSummary(record.amountCharged, record.amountPaid);
+          return {
+            id: `treatment-${record.id}`,
+            source: "treatment",
+            serviceName: record.treatment,
+            amount: payment.amountCharged,
+            amountPaid: payment.amountPaid,
+            paymentStatus: payment.paymentStatus,
+            invoiceDate: record.treatmentDate,
+          };
+        });
+      const payments = invoices.length
+        ? invoices.map((invoice) => ({ ...invoice, source: "invoice" }))
+        : treatments;
+      return res.json({ payments, invoices });
+    } catch (error) {
+      if (error.status) {
+        return res.status(error.status).json({ message: error.message });
+      }
+      console.error("Staff patient payments error:", error.message);
+      return res.status(500).json({ message: "Unable to load payment information." });
     }
   });
 

@@ -348,6 +348,22 @@ export const api = {
     request(`/staff/patients/${patientId}/treatments/${treatmentId}`, { method: "PUT", body }),
   deleteStaffTreatment: (patientId, treatmentId) =>
     request(`/staff/patients/${patientId}/treatments/${treatmentId}`, { method: "DELETE" }),
+  getStaffPatientPayments: (patientId, options = {}) =>
+    request(`/staff/patients/${patientId}/payments`, { silent: true, ...options }),
+  getStaffXrays: (patientId, options = {}) =>
+    request(`/staff/patients/${patientId}/xrays`, { silent: true, ...options }),
+  uploadStaffXray: (patientId, file) => {
+    const body = new FormData();
+    body.append("xray", file);
+    return request(`/staff/patients/${patientId}/xrays`, { method: "POST", body });
+  },
+  viewStaffXray: (patientId, document) =>
+    fetchAuthorizedBlob(`/staff/patients/${patientId}/xrays/${document.id}/download?inline=1`),
+  downloadStaffXray: (patientId, document) =>
+    download(
+      `/staff/patients/${patientId}/xrays/${document.id}/download`,
+      document.filename || document.name || "x-ray"
+    ),
   getStaffMedicalDocuments: (patientId, options = {}) =>
     request(`/staff/patients/${patientId}/medical-documents`, { silent: true, ...options }),
   viewStaffMedicalDocument: (patientId, document) =>

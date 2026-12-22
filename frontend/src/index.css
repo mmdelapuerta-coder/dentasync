@@ -3660,6 +3660,25 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   margin: 0;
 }
 
+.dentist-xray-section,
+.staff-record-payments {
+  width: min(100%, calc(100vw - 1.5rem));
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+
+.dentist-xray-section__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  max-width: 100%;
+}
+
+.staff-record-payments__table {
+  min-width: 0;
+}
+
 @media (max-width: 720px) {
   .dentist-record-heading-actions,
   .dentist-patient-info .treatment-record__actions {
