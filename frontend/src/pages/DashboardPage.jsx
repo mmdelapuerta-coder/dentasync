@@ -297,14 +297,14 @@ export function DashboardPage() {
           </div>
         </article>
 
-        <article className="glass-card">
+        <article className="glass-card dashboard-updates-card">
           <div className="card-heading">
             <div>
               <span className="eyebrow">Updates</span>
               <h2>Notifications & SMS</h2>
             </div>
           </div>
-          <p className="muted-copy">
+          <p className="muted-copy dashboard-updates-card__meta">
             Unread notifications: <strong>{dashboard.unreadNotifications ?? 0}</strong>
             {" · "}
             SMS alerts:{" "}
@@ -313,12 +313,12 @@ export function DashboardPage() {
             </strong>
           </p>
           {(dashboard.recentNotifications || []).length ? (
-            <div className="appointment-list">
+            <div className="appointment-list dashboard-updates-card__list">
               {dashboard.recentNotifications.slice(0, 4).map((notification) => {
                 const target = getPatientNotificationTarget(notification);
                 return (
                 <article
-                  className={`appointment-row ${target?.path ? "is-clickable" : ""}`}
+                  className={`appointment-row dashboard-updates-card__row ${target?.path ? "is-clickable" : ""}`}
                   key={notification.id}
                   role={target?.path ? "button" : undefined}
                   tabIndex={target?.path ? 0 : undefined}
@@ -351,7 +351,7 @@ export function DashboardPage() {
           ) : (
             <p className="muted-copy">No notifications yet.</p>
           )}
-          <div className="staff-heading-actions" style={{ marginTop: "0.85rem" }}>
+          <div className="dashboard-updates-card__actions">
             <button className="button button--secondary button--compact" onClick={() => navigate("/notifications")}>
               Open notifications
             </button>

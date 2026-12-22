@@ -34,6 +34,14 @@ test("Patient Dashboard still shows next visit, queue ticket, and waiting time",
   assert.match(dashboard, /Track live queue/);
 });
 
+test("Patient Dashboard balances quick actions and notification updates", () => {
+  assert.match(dashboard, /dashboard-updates-card/);
+  assert.match(dashboard, /dashboard-updates-card__actions/);
+  assert.match(css, /\.dashboard-lower-grid \{[\s\S]*align-items: stretch;/);
+  assert.match(css, /\.dashboard-updates-card__row strong,[\s\S]*white-space: normal;/);
+  assert.doesNotMatch(dashboard, /staff-heading-actions/);
+});
+
 test("Queue page still offers check-in QR scanning", () => {
   assert.match(queuePage, /PatientQrCheckInScanner/);
   assert.match(queuePage, /Check-In/);
