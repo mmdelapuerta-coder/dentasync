@@ -10,6 +10,16 @@ const { recordQueueStatusEvent } = require("./queueStatusHistory");
 
 const LOOKBACK_DAYS = 14;
 const ADVISORY_LOCK_NS = 87201401;
+
+function shouldApplyHistoricalQueueBackfillOnBoot(env = process.env) {
+  const raw = String(env.QUEUE_EOD_HISTORICAL_BACKFILL || "").trim().toLowerCase();
+  if (["0", "false", "no", "skip", "off"].includes(raw)) return false;
+  if (["1", "true", "yes", "apply", "on"].includes(raw)) return true;
+  return (
+    String(env.DENTASYNC_PRODUCTION || "").toLowerCase() === "true" ||
+    String(env.NODE_ENV || "").toLowerCase() === "production"
+  );
+}
 const SYSTEM_ACTOR = {
   actorId: "system",
   actorName: "Queue day closure",
@@ -586,6 +596,7 @@ module.exports = {
   clinicClockHm,
   isClosingDue,
   applyQueueDayClosureSchema,
+  shouldApplyHistoricalQueueBackfillOnBoot,
   closeDueQueueDays,
   closeBranchOperatingDate,
   previewHistoricalOpenQueue,

@@ -325,7 +325,12 @@ const documentSyncCleanupJob = createDocumentSyncCleanupJob({
 });
 const backupScheduleJob = createBackupScheduleJob({ db });
 const unproceededAppointmentJob = createUnproceededAppointmentCancelJob({ db });
-const { applyQueueDayClosureSchema, createQueueDayClosureJob } = require("./services/queueDayClosure");
+const {
+  applyQueueDayClosureSchema,
+  backfillHistoricalQueueDays,
+  createQueueDayClosureJob,
+  shouldApplyHistoricalQueueBackfillOnBoot,
+} = require("./services/queueDayClosure");
 const queueDayClosureJob = createQueueDayClosureJob({ db });
 const queueSmsJob = clinicSms.createQueueSmsJob();
 
@@ -390,8 +395,19 @@ if (require.main === module) {
     unproceededAppointmentJob.start();
     queueSmsJob.start();
     applyQueueDayClosureSchema(db)
-      .then((result) => {
+      .then(async (result) => {
         console.log(`Queue day closure schema ready (${result.file}).`);
+        if (!shouldApplyHistoricalQueueBackfillOnBoot(process.env)) {
+          console.log(
+            "Historical queue backfill skipped. Set QUEUE_EOD_HISTORICAL_BACKFILL=apply on Render if leftover In Treatment tickets remain."
+          );
+        } else {
+          const applied = await backfillHistoricalQueueDays(db, new Date(), { dryRun: false });
+          const before = applied.before || {};
+          console.log(
+            `Historical queue backfill: open=${before.eligibleOpen ?? 0} cancel=${before.proposedCancel ?? 0} needs_review=${before.proposedNeedsReview ?? 0} closed=${applied.closed} remaining=${applied.remainingOpen}`
+          );
+        }
         queueDayClosureJob.start();
       })
       .catch((error) => {
