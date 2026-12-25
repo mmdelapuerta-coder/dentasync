@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const clinicSchedule = require("./clinicSchedule");
 const appointmentBookingServices = require("./appointmentBookingServices");
+const bookingLimits = require("./bookingLimits");
 
 const NO_BRANCHES_MESSAGE =
   "No clinic branches are currently available for appointment booking. Please contact the clinic.";
@@ -141,6 +142,7 @@ async function availabilityForBranch(db, { date, branchId, durationMinutes = 0 }
     dateOnlyBookable: clinicSchedule.isDateOnlyBookable(hours, defaults, savedSlots, bookedTimes, dateOnlyCount),
     capacity: capacity.capacity,
     remaining: capacity.remaining,
+    slotCapacity: clinicSchedule.SLOT_CAPACITY,
   };
 }
 
@@ -319,6 +321,10 @@ async function assertPlaceAvailable(client, { branchId, date, time, ignoreAppoin
     throw bookingError("The clinic is closed on that date. Please choose another day.", 409);
   }
   if (time) {
+    const occupied = clinicSchedule.occupySlotTimes(time, durationMinutes, defaults.slotMinutes);
+    if (occupied.some((slotTime) => Number(bookedTimes.get(slotTime) || 0) >= clinicSchedule.SLOT_CAPACITY)) {
+      throw bookingError("That time slot is fully booked. Please choose another available slot.", 409);
+    }
     if (!clinicSchedule.isSlotBookable(hours, defaults, savedSlots, bookedTimes, time, dateOnlyCount, durationMinutes)) {
       throw bookingError("That time is outside clinic hours or is not available. Please choose another slot.", 409);
     }
@@ -530,6 +536,8 @@ async function createBooking(db, input) {
     await client.query("BEGIN");
     open = true;
     const branchId = resolved.branch?.id || null;
+    await bookingLimits.lockPatientBooking(client, input.userId);
+    await bookingLimits.assertCanBook(client, input.userId);
     await lockBookingDay(client, branchId, input.appointmentDate);
     await assertPlaceAvailable(client, {
       branchId,

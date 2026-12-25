@@ -3225,6 +3225,16 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   box-shadow: 0 0 0 2px rgba(152, 100, 215, 0.16);
 }
 
+.time-slot.is-full,
+.time-slot:disabled {
+  color: var(--muted);
+  background: var(--surface-muted, #efeaf6);
+  border-color: var(--border);
+  opacity: 0.55;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
 .coverage-options {
   display: grid;
   gap: 0.6rem;

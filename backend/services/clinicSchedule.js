@@ -9,6 +9,7 @@ const DEFAULTS = {
   holidayClose: "16:00",
   slotMinutes: 30,
 };
+const SLOT_CAPACITY = 2;
 
 async function queryMaybeMissingColumn(db, sql, params) {
   let savepoint = false;
@@ -565,7 +566,8 @@ function buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount = 0,
   const capacity = assessCapacity(hours, defaults, savedSlots, bookedTimes, dateOnlyCount);
   const needed = slotsNeededForDuration(durationMinutes, defaults.slotMinutes);
   return times.map((time) => {
-    const booked = Number(bookedTimes.get(time) || 0) > 0;
+    const bookedCount = Number(bookedTimes.get(time) || 0) || 0;
+    const booked = bookedCount >= SLOT_CAPACITY;
     const saved = savedSlots.get(time);
     let status = "available";
     if (booked) status = "booked";
@@ -577,15 +579,18 @@ function buildSlots(hours, defaults, savedSlots, bookedTimes, dateOnlyCount = 0,
       (block &&
         block.every((slotTime) => {
           if (slotTime === time) return status === "available";
-          const later = Number(bookedTimes.get(slotTime) || 0) > 0;
+          const laterFull = Number(bookedTimes.get(slotTime) || 0) >= SLOT_CAPACITY;
           const laterSaved = savedSlots.get(slotTime);
-          return !later && laterSaved !== "unavailable";
+          return !laterFull && laterSaved !== "unavailable";
         }));
     return {
       time,
       period: slotPeriod(time),
       status,
       booked,
+      bookedCount,
+      capacity: SLOT_CAPACITY,
+      remaining: Math.max(0, SLOT_CAPACITY - bookedCount),
       slotsNeeded: needed,
       bookable: status === "available" && Boolean(consecutiveOpen),
     };
@@ -658,6 +663,7 @@ async function summarizeOperatingHours(db, now = new Date()) {
 
 module.exports = {
   DEFAULTS,
+  SLOT_CAPACITY,
   isIsoDate,
   normalizeTime,
   weekdayIndex,

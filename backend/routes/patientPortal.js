@@ -55,6 +55,7 @@ const { loadApprovedClinicCatalog, resolveCatalog } = require("../services/appro
 const medicalDocuments = require("../services/medicalDocuments");
 const documentUploadConsent = require("../services/documentUploadConsent");
 const appointmentLifecycle = require("../services/appointmentLifecycle");
+const bookingLimits = require("../services/bookingLimits");
 const { writeAdminAudit } = require("../services/adminAudit");
 const { recordQueueStatusEvent } = require("../services/queueStatusHistory");
 const dashboardOps = require("../services/dashboardOps");
@@ -508,6 +509,27 @@ function mapAppointment(appointment, queueStatus) {
     rescheduledToId: appointment.rescheduled_to_id || null,
     canCancel: !closedQueue && appointmentLifecycle.canPatientCancel(appointment.status, activeQueue),
     canReschedule: !closedQueue && appointmentLifecycle.canPatientReschedule(appointment.status, activeQueue),
+  };
+}
+
+async function appointmentsWithBookingLimits(db, userId, rows) {
+  const appointments = await mapAppointmentsWithQueue(db, rows);
+  const ownerIds = [...new Set(rows.map((row) => String(row.user_id || userId)))];
+  const byOwner = new Map();
+  for (const ownerId of ownerIds) {
+    byOwner.set(ownerId, await bookingLimits.summarizeForPatient(db, ownerId));
+  }
+  const sessionLimits =
+    byOwner.get(String(userId)) || (await bookingLimits.summarizeForPatient(db, userId));
+  return {
+    appointments: appointments.map((row, index) => {
+      const ownerLimits = byOwner.get(String(rows[index]?.user_id || userId)) || sessionLimits;
+      return {
+        ...row,
+        canCancel: Boolean(row.canCancel) && ownerLimits.canCancel,
+      };
+    }),
+    bookingLimits: sessionLimits,
   };
 }
 
@@ -1110,9 +1132,7 @@ function createPatientPortalRouter({
         params
       );
 
-      return res.json({
-        appointments: await mapAppointmentsWithQueue(db, result.rows),
-      });
+      return res.json(await appointmentsWithBookingLimits(db, userId, result.rows));
     } catch (error) {
       if (error?.code === "42703") {
         try {
@@ -1137,7 +1157,7 @@ function createPatientPortalRouter({
              ORDER BY appointments.appointment_date DESC, appointments.appointment_time DESC NULLS LAST`,
             params
           );
-          return res.json({ appointments: await mapAppointmentsWithQueue(db, fallback.rows) });
+          return res.json(await appointmentsWithBookingLimits(db, userId, fallback.rows));
         } catch (fallbackError) {
           console.error("Patient appointments error:", fallbackError.message);
           return res.status(500).json({ message: "Unable to load appointments." });
@@ -1158,7 +1178,7 @@ function createPatientPortalRouter({
              ORDER BY appointments.appointment_date DESC, appointments.appointment_time DESC NULLS LAST`,
             params
           );
-          return res.json({ appointments: await mapAppointmentsWithQueue(db, fallback.rows) });
+          return res.json(await appointmentsWithBookingLimits(db, userId, fallback.rows));
         } catch (fallbackError) {
           console.error("Patient appointments error:", fallbackError.message);
           return res.status(500).json({ message: "Unable to load appointments." });
@@ -1494,29 +1514,61 @@ function createPatientPortalRouter({
       }
 
       let result;
+      const cancelClient = await db.connect();
+      let cancelOpen = false;
       try {
-        result = await db.query(
-          `UPDATE patient_portal_appointments
-           SET status = 'cancelled',
-               cancellation_reason = $2,
-               cancelled_at = CURRENT_TIMESTAMP,
-               cancelled_by = $3,
-               updated_at = CURRENT_TIMESTAMP
-           WHERE id = $1
-             AND status IN ('pending', 'confirmed', 'checked_in')
-           RETURNING *`,
-          [current.id, reason, actorUserId]
-        );
-      } catch (schemaError) {
-        if (schemaError.code !== "42703") throw schemaError;
-        result = await db.query(
-          `UPDATE patient_portal_appointments
-           SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
-           WHERE id = $1
-             AND status IN ('pending', 'confirmed', 'checked_in')
-           RETURNING *`,
-          [current.id]
-        );
+        await cancelClient.query("BEGIN");
+        cancelOpen = true;
+        await bookingLimits.lockPatientBooking(cancelClient, current.user_id);
+        await bookingLimits.assertCanPatientCancel(cancelClient, current.user_id);
+        try {
+          result = await cancelClient.query(
+            `UPDATE patient_portal_appointments
+             SET status = 'cancelled',
+                 cancellation_reason = $2,
+                 cancelled_at = CURRENT_TIMESTAMP,
+                 cancelled_by = $3,
+                 cancelled_by_role = 'patient',
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $1
+               AND status IN ('pending', 'confirmed', 'checked_in')
+             RETURNING *`,
+            [current.id, reason, actorUserId]
+          );
+        } catch (schemaError) {
+          if (schemaError.code !== "42703") throw schemaError;
+          try {
+            result = await cancelClient.query(
+              `UPDATE patient_portal_appointments
+               SET status = 'cancelled',
+                   cancellation_reason = $2,
+                   cancelled_at = CURRENT_TIMESTAMP,
+                   cancelled_by = $3,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = $1
+                 AND status IN ('pending', 'confirmed', 'checked_in')
+               RETURNING *`,
+              [current.id, reason, actorUserId]
+            );
+          } catch (legacyError) {
+            if (legacyError.code !== "42703") throw legacyError;
+            result = await cancelClient.query(
+              `UPDATE patient_portal_appointments
+               SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+               WHERE id = $1
+                 AND status IN ('pending', 'confirmed', 'checked_in')
+               RETURNING *`,
+              [current.id]
+            );
+          }
+        }
+        await cancelClient.query("COMMIT");
+        cancelOpen = false;
+      } catch (cancelError) {
+        if (cancelOpen) await cancelClient.query("ROLLBACK").catch(() => {});
+        throw cancelError;
+      } finally {
+        cancelClient.release();
       }
 
       if (result.rows.length === 0) {
@@ -1577,6 +1629,9 @@ function createPatientPortalRouter({
         appointment: mapAppointment(result.rows[0], "cancelled"),
       });
     } catch (error) {
+      if (error.status) {
+        return res.status(error.status).json({ message: error.message });
+      }
       console.error("Cancel appointment error:", error.message);
       return res.status(500).json({ message: "Unable to cancel the appointment." });
     }

@@ -334,6 +334,7 @@ const {
 const queueDayClosureJob = createQueueDayClosureJob({ db });
 const queueSmsJob = clinicSms.createQueueSmsJob();
 const { applyDocumentUploadConsentSchema } = require("./services/documentUploadConsent");
+const { applyAppointmentBookingLimitsSchema } = require("./services/bookingLimits");
 
 app.post(
   "/api/internal/backups/run",
@@ -433,6 +434,11 @@ if (require.main === module) {
       .then((result) => console.log(`Document-upload consent schema ready (${result.file}).`))
       .catch((error) => {
         console.error("Document-upload consent schema apply failed:", error.message);
+      });
+    applyAppointmentBookingLimitsSchema(db)
+      .then((result) => console.log(`Appointment booking limits schema ready (${result.file}).`))
+      .catch((error) => {
+        console.error("Appointment booking limits schema apply failed:", error.message);
       });
     console.log("Cleaning reminder SMS job scheduled (every 4–6 months based on last visit).");
     console.log("Appointment reminder SMS job scheduled (24h and 10h before confirmed visits).");

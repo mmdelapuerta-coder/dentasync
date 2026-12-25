@@ -503,6 +503,7 @@ export function AppointmentsPage() {
   const [bookingStep, setBookingStep] = useState(1);
   const [detailsDismissed, setDetailsDismissed] = useState(false);
   const [bookingNotice, setBookingNotice] = useState("");
+  const [bookingLimits, setBookingLimits] = useState(null);
   const [savedProfileHmo, setSavedProfileHmo] = useState(null);
   const [catalogError, setCatalogError] = useState("");
   const [catalogLoading, setCatalogLoading] = useState(false);
@@ -521,6 +522,7 @@ export function AppointmentsPage() {
         api.getProfile().catch(() => ({ profile: null })),
       ]);
       setAppointments(appointmentResponse.appointments || []);
+      setBookingLimits(appointmentResponse.bookingLimits || null);
       setDependents(
         (dependentsResponse.dependents || dependentsResponse.items || []).filter(
           (dependent) =>
@@ -690,9 +692,9 @@ export function AppointmentsPage() {
     0
   );
   const bookableSlots = (availability?.slots || []).filter((slot) => slot.bookable);
-  const periodSlots = bookableSlots.filter((slot) => slot.period === timePeriod);
+  const periodSlots = (availability?.slots || []).filter((slot) => slot.period === timePeriod);
   const schedulePeriods = PERIOD_ORDER.filter((period) =>
-    bookableSlots.some((slot) => slot.period === period)
+    (availability?.slots || []).some((slot) => slot.period === period)
   );
   const canReviewSchedule = Boolean(
     form.appointmentDate &&
@@ -987,6 +989,13 @@ export function AppointmentsPage() {
   async function confirmAppointment(event) {
     event.preventDefault();
     if (!visitSummaryOpen || isBusy) return;
+    if (bookingLimits && bookingLimits.canBook === false) {
+      setError(
+        bookingLimits.bookBlockedMessage ||
+          "You already have an existing appointment. Please contact the clinic if you have any concerns."
+      );
+      return;
+    }
     setError("");
     setSuccess("");
     setIsBusy(true);
@@ -1059,6 +1068,14 @@ export function AppointmentsPage() {
 
   async function confirmCancelAppointment() {
     if (!cancelTarget || cancelBusy) return;
+    if (bookingLimits && bookingLimits.canCancel === false) {
+      setError(
+        bookingLimits.cancelBlockedMessage ||
+          "You have reached the maximum number of cancellations (3). Please contact the clinic if you have any concerns."
+      );
+      setCancelTarget(null);
+      return;
+    }
     setError("");
     setCancelBusy(true);
     try {
@@ -1167,7 +1184,18 @@ export function AppointmentsPage() {
                 <button
                   type="button"
                   className="button button--secondary button--compact"
-                  onClick={() => setCancelTarget(appointment)}
+                  disabled={bookingLimits?.canCancel === false}
+                  title={bookingLimits?.cancelBlockedMessage || undefined}
+                  onClick={() => {
+                    if (bookingLimits?.canCancel === false) {
+                      setError(
+                        bookingLimits.cancelBlockedMessage ||
+                          "You have reached the maximum number of cancellations (3). Please contact the clinic if you have any concerns."
+                      );
+                      return;
+                    }
+                    setCancelTarget(appointment);
+                  }}
                 >
                   <X size={15} /> Cancel
                 </button>
@@ -1218,7 +1246,17 @@ export function AppointmentsPage() {
               <button
                 type="button"
                 className="button button--primary appointments-book-cta"
-                onClick={() => navigate("/appointments/book")}
+                disabled={bookingLimits?.canBook === false}
+                onClick={() => {
+                  if (bookingLimits?.canBook === false) {
+                    setError(
+                      bookingLimits.bookBlockedMessage ||
+                        "You already have an existing appointment. Please contact the clinic if you have any concerns."
+                    );
+                    return;
+                  }
+                  navigate("/appointments/book");
+                }}
               >
                 <CalendarDays size={16} aria-hidden="true" />
                 Book Appointment
@@ -1227,6 +1265,16 @@ export function AppointmentsPage() {
           }
         />
 
+        {bookingLimits?.bookBlockedMessage ? (
+          <p className="inline-alert inline-alert--error" role="alert">
+            {bookingLimits.bookBlockedMessage}
+          </p>
+        ) : null}
+        {bookingLimits?.cancelBlockedMessage ? (
+          <p className="inline-alert inline-alert--error" role="alert">
+            {bookingLimits.cancelBlockedMessage}
+          </p>
+        ) : null}
         {error ? <p className="inline-alert inline-alert--error">{error}</p> : null}
         {success ? (
           <p className="inline-alert inline-alert--success">
@@ -1358,6 +1406,11 @@ export function AppointmentsPage() {
         })}
       </div>
 
+      {bookingLimits?.bookBlockedMessage ? (
+        <p className="inline-alert inline-alert--error" role="alert">
+          {bookingLimits.bookBlockedMessage}
+        </p>
+      ) : null}
       {error ? (
         <p ref={errorAlertRef} className="inline-alert inline-alert--error" role="alert">
           {error}
@@ -1690,9 +1743,18 @@ export function AppointmentsPage() {
                       <button
                         type="button"
                         key={slot.time}
-                        className={`time-slot ${form.appointmentTime === slot.time ? "is-selected" : ""}`}
+                        data-slot-time={slot.time}
+                        className={`time-slot ${form.appointmentTime === slot.time ? "is-selected" : ""} ${
+                          !slot.bookable ? "is-full" : ""
+                        }`}
                         aria-pressed={form.appointmentTime === slot.time}
-                        onClick={() => setForm((current) => ({ ...current, appointmentTime: slot.time }))}
+                        disabled={!slot.bookable}
+                        aria-disabled={!slot.bookable}
+                        title={!slot.bookable ? "This time slot is fully booked" : undefined}
+                        onClick={() => {
+                          if (!slot.bookable) return;
+                          setForm((current) => ({ ...current, appointmentTime: slot.time }));
+                        }}
                       >
                         <Clock3 size={15} /> {displayTime(slot.time)}
                       </button>

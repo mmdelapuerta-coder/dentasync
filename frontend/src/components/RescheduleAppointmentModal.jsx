@@ -63,7 +63,7 @@ export function RescheduleAppointmentModal({ appointment, busy, error, onClose, 
   }, [error, date, selectedTime]);
 
   if (!appointment) return null;
-  const slots = (availability?.slots || []).filter((slot) => slot.bookable && slot.period === period);
+  const slots = (availability?.slots || []).filter((slot) => slot.period === period);
 
   return (
     <div className="staff-modal-backdrop reschedule-modal-backdrop" role="presentation">
@@ -103,7 +103,7 @@ export function RescheduleAppointmentModal({ appointment, busy, error, onClose, 
         ) : null}
         <div className="time-filter-row">
           {PERIOD_ORDER.filter((item) =>
-            (availability?.slots || []).some((slot) => slot.bookable && slot.period === item)
+            (availability?.slots || []).some((slot) => slot.period === item)
           ).map((item) => (
             <button
               type="button"
@@ -121,8 +121,14 @@ export function RescheduleAppointmentModal({ appointment, busy, error, onClose, 
               type="button"
               key={slot.time}
               data-slot-time={slot.time}
-              className={`time-slot ${time === slot.time ? "is-selected" : ""}`}
-              onClick={() => setTime(slot.time)}
+              className={`time-slot ${time === slot.time ? "is-selected" : ""} ${!slot.bookable ? "is-full" : ""}`}
+              disabled={!slot.bookable || busy}
+              aria-disabled={!slot.bookable}
+              title={!slot.bookable ? "This time slot is fully booked" : undefined}
+              onClick={() => {
+                if (!slot.bookable) return;
+                setTime(slot.time);
+              }}
             >
               <Clock3 size={15} /> {displayTime(slot.time)}
             </button>
