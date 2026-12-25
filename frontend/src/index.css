@@ -742,6 +742,7 @@ strong {
   align-self: end;
   justify-self: start;
   z-index: 1;
+  overflow: visible;
   margin: 0.1em 0 -0.28em -0.42em;
   color: var(--tagline-peach);
   font-family: "Great Vibes", "Segoe Script", "Brush Script MT", cursive;
@@ -2038,7 +2039,7 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 
 @media (max-width: 390px) {
   .patient-queue-ticket {
-    padding: 1rem 0.95rem;
+    padding: 16px;
   }
   .patient-queue-board__header {
     flex-direction: column;
@@ -14625,17 +14626,44 @@ body.is-queue-display .fab-menu {
 
 /* Dedicated registration page */
 .auth-screen {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   min-height: 100vh;
   min-height: 100dvh;
-  background:
-    radial-gradient(circle at 12% 0%, rgba(168, 117, 232, 0.35), transparent 32rem),
-    linear-gradient(160deg, var(--lp-plum-900) 0%, var(--lp-plum-700) 55%, var(--lp-plum-950) 100%);
+  overflow: hidden;
   color: #f8f3ff;
+  background-color: #1a0b2c;
+  background-image:
+    radial-gradient(circle at 12% 0%, rgba(168, 117, 232, 0.38), transparent 32rem),
+    linear-gradient(
+      105deg,
+      rgba(20, 8, 34, 0.94) 0%,
+      rgba(36, 16, 61, 0.88) 42%,
+      rgba(47, 21, 80, 0.55) 68%,
+      rgba(36, 16, 61, 0.42) 100%
+    ),
+    url("/landing/clinic-reception.jpg");
+  background-size: cover;
+  background-position: center 48%;
+  background-repeat: no-repeat;
+}
+
+.auth-screen::before {
+  content: "";
+  position: absolute;
+  inset: auto -8% -18% 42%;
+  z-index: 0;
+  height: 22rem;
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(215, 184, 137, 0.22), transparent 64%);
+  filter: blur(18px);
 }
 
 .auth-screen__header {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -14659,18 +14687,23 @@ body.is-queue-display .fab-menu {
 }
 
 .auth-screen__body {
+  position: relative;
+  z-index: 1;
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-content: center;
+  gap: 1.35rem;
   width: 100%;
   margin: 0 auto;
   padding: clamp(1rem, 4vw, 3rem) max(1.25rem, env(safe-area-inset-right, 0px)) 4rem max(1.25rem, env(safe-area-inset-left, 0px));
 }
 
 .auth-screen__intro {
-  display: none;
+  display: grid;
+  gap: 0.7rem;
+  width: min(100%, 28.5rem);
 }
 
 .auth-screen__intro .landing-eyebrow {
@@ -14681,10 +14714,46 @@ body.is-queue-display .fab-menu {
   margin: 0;
   color: #fff;
   font-family: var(--lp-serif);
-  font-size: clamp(2rem, 3.6vw, 3rem);
+  font-size: clamp(1.7rem, 3.6vw, 3rem);
   font-weight: 500;
   line-height: 1.12;
   letter-spacing: -0.01em;
+}
+
+.auth-screen__script {
+  margin: 0;
+  color: #f2a77c;
+  font-family: "Great Vibes", "Segoe Script", "Brush Script MT", cursive;
+  font-size: clamp(1.85rem, 3vw, 2.6rem);
+  font-weight: 400;
+  line-height: 1;
+  transform: rotate(-6deg);
+  transform-origin: left center;
+}
+
+.auth-screen__note {
+  margin: 0 0 0.15rem;
+  max-width: 26rem;
+  color: rgba(248, 243, 255, 0.78);
+  font-size: 0.95rem;
+  line-height: 1.6;
+}
+
+.auth-screen__scene {
+  display: none;
+  margin: 0.35rem 0 0;
+  overflow: hidden;
+  border: 1px solid rgba(215, 184, 137, 0.28);
+  border-radius: 18px;
+  box-shadow: 0 24px 48px -28px rgba(10, 3, 20, 0.8);
+}
+
+.auth-screen__scene img {
+  display: block;
+  width: 100%;
+  height: 220px;
+  object-fit: cover;
+  object-position: 68% 48%;
 }
 
 .auth-screen__steps {
@@ -14729,11 +14798,24 @@ body.is-queue-display .fab-menu {
   justify-items: stretch;
   width: min(100%, 28.5rem);
   padding: clamp(1.5rem, 4vw, 2.5rem);
-  border: 1px solid rgba(215, 184, 137, 0.28);
-  border-left: 1px solid rgba(215, 184, 137, 0.28);
+  border: 1px solid rgba(215, 184, 137, 0.34);
+  border-left: 1px solid rgba(215, 184, 137, 0.34);
   border-radius: 24px;
-  background: var(--lp-ivory);
-  box-shadow: 0 32px 80px -40px rgba(10, 3, 20, 0.7);
+  background:
+    linear-gradient(180deg, rgba(255, 252, 247, 0.98) 0%, var(--lp-ivory) 38%, var(--lp-ivory) 100%);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.35) inset,
+    0 32px 80px -40px rgba(10, 3, 20, 0.7);
+}
+
+.landing .auth-screen__panel::before {
+  content: "";
+  display: block;
+  width: 3.5rem;
+  height: 2px;
+  margin: 0 0 1.1rem;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--lp-gold), transparent);
 }
 
 .landing .auth-screen__panel .auth-card {
@@ -14805,6 +14887,36 @@ body.is-queue-display .fab-menu {
 .auth-tabs a:focus-visible {
   outline: 2px solid var(--amethyst-700);
   outline-offset: 2px;
+}
+
+@media (min-width: 960px) {
+  .auth-screen__body {
+    grid-template-columns: minmax(0, 1.05fr) minmax(26rem, 28.5rem);
+    justify-items: stretch;
+    align-items: center;
+    gap: 3.5rem 4rem;
+    max-width: 1120px;
+  }
+
+  .auth-screen__intro {
+    width: auto;
+    padding-right: 0.5rem;
+  }
+
+  .auth-screen__scene {
+    display: block;
+  }
+
+  .landing .auth-screen__panel {
+    justify-self: end;
+  }
+}
+
+@media (max-width: 959px) {
+  .auth-screen__steps,
+  .auth-screen__features {
+    display: none;
+  }
 }
 
 @media (max-width: 860px) {
@@ -15495,6 +15607,9 @@ body.is-queue-display .fab-menu {
 
 .landing .landing-hero .auth-showcase__tagline {
   gap: 0.14em;
+  width: max-content;
+  max-width: none;
+  padding-right: 1.1em;
   color: var(--hero-ivory);
   font-size: clamp(2.5rem, 4.4vw, 4.4rem);
   animation: none;
@@ -15525,16 +15640,24 @@ body.is-queue-display .fab-menu {
   animation-delay: 260ms;
 }
 
+.landing .landing-hero .auth-showcase__tagline,
+.landing .landing-hero .auth-showcase__tagline-main,
 .landing .landing-hero .auth-showcase__tagline-accent {
+  overflow: visible;
+}
+
+.landing .landing-hero .auth-showcase__tagline-accent {
+  min-width: max-content;
+  max-width: none;
   margin: 0 0 -0.12em 0.18em;
-  padding: 0 0.12em 0.1em 0;
+  padding: 0 0.95em 0 0;
   color: var(--hero-peach);
-  background: linear-gradient(100deg, #f6b08a 0%, var(--hero-peach) 45%, var(--hero-gold) 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  background: none;
+  -webkit-background-clip: unset;
+  background-clip: unset;
+  -webkit-text-fill-color: var(--hero-peach);
   font-size: clamp(2.3rem, 0.9em, 3.9rem);
-  filter: drop-shadow(0 6px 18px rgba(242, 167, 124, 0.22));
+  text-shadow: 0 6px 18px rgba(242, 167, 124, 0.22);
   transform: rotate(-7deg);
   animation: hero-script 1100ms var(--lp-ease) 620ms both;
 }
@@ -15652,6 +15775,7 @@ body.is-queue-display .fab-menu {
 .landing .landing-hero .auth-showcase__copy {
   position: relative;
   z-index: 1;
+  overflow: visible;
 }
 
 .landing .landing-hero .auth-showcase__copy::before {

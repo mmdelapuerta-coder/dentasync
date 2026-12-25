@@ -27,7 +27,7 @@ test("dashboard queue ticket reuses the queue wait helper", () => {
 
 test("queue ticket wraps at 320px and 390px", () => {
   assert.match(css, /\.patient-queue-ticket \{[\s\S]*min-width: 0;/);
-  assert.match(css, /@media \(max-width: 390px\) \{[\s\S]*\.patient-queue-ticket \{[\s\S]*padding: 1rem 0\.95rem;/);
+  assert.match(css, /@media \(max-width: 390px\) \{[\s\S]*\.patient-queue-ticket \{[\s\S]*padding: 16px;/);
   assert.match(css, /@media \(max-width: 320px\) \{[\s\S]*\.patient-queue-ticket__number \{[\s\S]*font-size: 1\.4rem;/);
   assert.match(css, /\.queue-hero__wait \{[\s\S]*overflow-wrap: anywhere;/);
 });

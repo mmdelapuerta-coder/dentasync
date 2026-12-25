@@ -26,7 +26,6 @@ import { useAuth } from "../useAuth";
 import { api } from "../api";
 import { onNotificationsChanged } from "../notificationEvents";
 import "../patientPortalPremium.css";
-import "../theme.css";
 
 const navigation = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },

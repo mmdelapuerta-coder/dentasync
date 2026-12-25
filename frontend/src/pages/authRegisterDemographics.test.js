@@ -41,6 +41,16 @@ test("registration demographics validation rejects missing and future dates", ()
   assert.equal(registrationDemographicsError({ sex: "Female", dateOfBirth: "2001-06-15" }, now), "");
 });
 
+test("login and create-account screens keep a designed intro beside the form on desktop", () => {
+  assert.match(page, /auth-screen__intro/);
+  assert.match(page, /auth-screen__script/);
+  assert.match(page, /auth-screen__scene/);
+  assert.match(page, /clinic-reception\.jpg/);
+  assert.match(css, /@media \(min-width: 960px\) \{[\s\S]*\.auth-screen__intro/);
+  assert.match(css, /\.auth-screen__intro \{[\s\S]*display:\s*grid/);
+  assert.doesNotMatch(css, /\.auth-screen__intro \{\s*display:\s*none/);
+});
+
 test("auth demographics row stacks on phones and keeps date inputs from overflowing", () => {
   assert.match(css, /\.landing \.auth-card \.auth-demographics-row/);
   assert.match(css, /@media \(max-width: 520px\) \{[\s\S]*auth-demographics-row/);
