@@ -1,4 +1,7 @@
 ALTER TABLE patient_portal_appointments
+  ADD COLUMN IF NOT EXISTS cancellation_reason TEXT,
+  ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS cancelled_by TEXT,
   ADD COLUMN IF NOT EXISTS cancelled_by_role TEXT;
 
 CREATE INDEX IF NOT EXISTS patient_portal_appointments_active_patient_idx
