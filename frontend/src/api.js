@@ -359,18 +359,40 @@ export const api = {
     request(`/staff/patients/${patientId}/payments`, { silent: true, ...options }),
   getStaffXrays: (patientId, options = {}) =>
     request(`/staff/patients/${patientId}/xrays`, { silent: true, ...options }),
+  getStaffDentalDocuments: (patientId, options = {}) =>
+    request(`/staff/patients/${patientId}/dental-documents`, { silent: true, ...options }),
   uploadStaffXray: (patientId, file) => {
     const body = new FormData();
     body.append("xray", file);
     return request(`/staff/patients/${patientId}/xrays`, { method: "POST", body });
   },
+  uploadStaffDentalDocument: (patientId, file, { category, notes } = {}) => {
+    const body = new FormData();
+    body.append("file", file);
+    if (category) body.append("category", category);
+    if (notes) body.append("notes", notes);
+    return request(`/staff/patients/${patientId}/dental-documents`, { method: "POST", body });
+  },
   viewStaffXray: (patientId, document) =>
     fetchAuthorizedBlob(`/staff/patients/${patientId}/xrays/${document.id}/download?inline=1`),
+  viewStaffDentalDocument: (patientId, document) =>
+    fetchAuthorizedBlob(`/staff/patients/${patientId}/dental-documents/${document.id}/download?inline=1`),
   downloadStaffXray: (patientId, document) =>
     download(
       `/staff/patients/${patientId}/xrays/${document.id}/download`,
       document.filename || document.name || "x-ray"
     ),
+  downloadStaffDentalDocument: (patientId, document) =>
+    download(
+      `/staff/patients/${patientId}/dental-documents/${document.id}/download`,
+      document.filename || document.name || "dental-document"
+    ),
+  reviewStaffDocumentRetention: (patientId, documentId, action) =>
+    request(`/staff/patients/${patientId}/dental-documents/${documentId}/retention`, {
+      method: "PATCH",
+      body: { action },
+      silent: true,
+    }),
   getStaffMedicalDocuments: (patientId, options = {}) =>
     request(`/staff/patients/${patientId}/medical-documents`, { silent: true, ...options }),
   viewStaffMedicalDocument: (patientId, document) =>
@@ -489,6 +511,28 @@ export const api = {
     }),
   getDentistPatientXrays: (patientId, options = {}) =>
     request(`/dentist/patients/${patientId}/xrays`, options),
+  getDentistDentalDocuments: (patientId, options = {}) =>
+    request(`/dentist/patients/${patientId}/dental-documents`, { silent: true, ...options }),
+  uploadDentistDentalDocument: (patientId, file, { category, notes } = {}) => {
+    const body = new FormData();
+    body.append("file", file);
+    if (category) body.append("category", category);
+    if (notes) body.append("notes", notes);
+    return request(`/dentist/patients/${patientId}/dental-documents`, { method: "POST", body });
+  },
+  viewDentistDentalDocument: (patientId, document) =>
+    fetchAuthorizedBlob(`/dentist/patients/${patientId}/dental-documents/${document.id}/download?inline=1`),
+  downloadDentistDentalDocument: (patientId, document) =>
+    download(
+      `/dentist/patients/${patientId}/dental-documents/${document.id}/download`,
+      document.filename || document.name || "dental-document"
+    ),
+  reviewDentistDocumentRetention: (patientId, documentId, action) =>
+    request(`/dentist/patients/${patientId}/dental-documents/${documentId}/retention`, {
+      method: "PATCH",
+      body: { action },
+      silent: true,
+    }),
   getDentistMedicalDocuments: (patientId, options = {}) =>
     request(`/dentist/patients/${patientId}/medical-documents`, { silent: true, ...options }),
   viewDentistMedicalDocument: (patientId, document) =>

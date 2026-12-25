@@ -1,6 +1,7 @@
 "use strict";
 
 const crypto = require("crypto");
+const path = require("path");
 const bcrypt = require("bcrypt");
 const express = require("express");
 const clinicalPatients = require("../services/clinicalPatients");
@@ -21,6 +22,8 @@ const { markQueueServingStarted, recordTreatmentComplete } = require("../service
 const { attachDentalAuthorizationRoutes } = require("./dentalAuthorization");
 const { attachPrescriptionRoutes } = require("./prescriptions");
 const { attachStaffClinicalMutations } = require("./staffClinicalMutations");
+const { attachClinicalDocumentRoutes } = require("./clinicalDocumentRoutes");
+const medicalDocuments = require("../services/medicalDocuments");
 const { updatePasswordHash } = require("../services/sessionRevocation");
 const branchAccess = require("../services/branchAccess");
 const {
@@ -1773,6 +1776,24 @@ function createStaffPortalRouter({
     });
   });
 
+  attachClinicalDocumentRoutes(router, {
+    db,
+    uploadDirectory: path.join(process.cwd(), "uploads", "patient-portal"),
+    notifyStaff,
+    openRecord: async (req, recordId) => {
+      const opened = await requireStaffEligibleRecord(req, recordId);
+      const name = `${req.staff.first_name || ""} ${req.staff.last_name || ""}`.trim() || "Clinic Staff";
+      return {
+        ...opened,
+        actor: { id: req.staff.id, name, role: "staff" },
+      };
+    },
+    filterDocuments: (rows, opened) =>
+      (rows || []).filter((row) => {
+        const origin = row.originating_branch_id;
+        return origin == null || origin === "" || String(origin) === String(opened.branchId);
+      }),
+  });
   attachStaffClinicalMutations(router, {
     db,
     requireStaffEligibleRecord,
@@ -2178,7 +2199,7 @@ function createStaffPortalRouter({
     staffRecordDocuments(req, res, { documentType: "xray", responseKey: "xrays" })
   );
   router.get("/patients/:id/medical-documents", (req, res) =>
-    staffRecordDocuments(req, res, { documentType: "medical", responseKey: "documents" })
+    staffRecordDocuments(req, res, { documentType: medicalDocuments.DOCUMENT_TYPE, responseKey: "documents" })
   );
   router.get("/patients/:id/documents", (req, res) => staffRecordDocuments(req, res, { responseKey: "documents" }));
   router.get("/patients/:id/attachments", (req, res) =>

@@ -16,6 +16,7 @@ const { writeAdminAudit } = require("../services/adminAudit");
 const recordAccess = require("../services/recordAccess");
 const { attachDentalAuthorizationRoutes } = require("./dentalAuthorization");
 const { attachPrescriptionRoutes } = require("./prescriptions");
+const { attachClinicalDocumentRoutes } = require("./clinicalDocumentRoutes");
 const { insertPatientNotification } = require("../services/patientPortalNotifications");
 const {
   getServiceDurationMinutes,
@@ -814,6 +815,30 @@ function createDentistPortalRouter({
   void notifyDentist;
   attachDentalAuthorizationRoutes(router, { db, role: "dentist" });
   attachPrescriptionRoutes(router, { db, role: "dentist", notifyStaff });
+  attachClinicalDocumentRoutes(router, {
+    db,
+    uploadDirectory,
+    notifyStaff,
+    openRecord: async (req, recordId) => {
+      const opened = await openPatientChart(req, recordId);
+      const name = `${req.dentist?.first_name || ""} ${req.dentist?.last_name || ""}`.trim() || "Dentist";
+      return {
+        ...opened,
+        branchId: req.branchAccess?.activeBranch?.id || null,
+        actor: { id: req.dentist.id, name, role: "dentist" },
+      };
+    },
+    filterDocuments: (rows, opened) =>
+      (rows || []).filter((row) => {
+        if (row.originating_branch_id == null || row.originating_branch_id === "") return true;
+        return recordAccess.restrictedAllowed({
+          originatingBranchId: row.originating_branch_id,
+          encounterBranchIds: opened.access?.encounterBranchIds,
+          grants: opened.access?.grants,
+          scope: row.document_type === "xray" ? "xrays" : "medical_documents",
+        });
+      }),
+  });
 
   router.get("/dashboard", async (req, res) => {
     if (!req.branchAccess?.activeBranch && !req.branchAccess?.legacy) {

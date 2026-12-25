@@ -355,6 +355,61 @@ test("Staff lists patients with booked appointments at their assigned branch; de
   });
   assert.equal(xrayTypeDeny.status, 400);
 
+  const { applyDentalDocumentRetentionSchema } = require("../services/clinicalDocuments");
+  await applyDentalDocumentRetentionSchema(db);
+  const bookingDocId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+  const apptA = await db.query(
+    `SELECT id FROM patient_portal_appointments WHERE user_id = $1 ORDER BY id LIMIT 1`,
+    [String(patientA)]
+  );
+  await db.query(
+    `INSERT INTO patient_portal_documents (
+       id, user_id, document_type, original_name, stored_name, mime_type, byte_size, originating_branch_id, uploaded_by_role
+     ) VALUES ($1, $2, 'medical_document', 'clearance.pdf', 'clearance.pdf', 'application/pdf', 12, $3, 'patient')`,
+    [bookingDocId, String(patientA), branchA]
+  );
+  const staffDocs = await request("GET", `/api/staff/patients/${recordA}/dental-documents`, { token: tStaffA });
+  assert.equal(staffDocs.status, 200, JSON.stringify(staffDocs.body));
+  const staffNames = (staffDocs.body.documents || []).map((row) => row.filename || row.name);
+  assert.equal(staffNames.includes("clearance.pdf"), true, JSON.stringify(staffDocs.body.documents));
+  assert.equal(staffNames.includes("bitewing.jpg"), true, JSON.stringify(staffDocs.body.documents));
+  assert.match(String(staffDocs.body.policy || ""), /subject to review after 5 years/i);
+  await book(patientA, branchA, String(dentistA), "Dr. Dana Scope", "confirmed", "16:30");
+  if (apptA.rows[0]?.id) {
+    await db.query(`UPDATE patient_portal_appointments SET status = 'cancelled' WHERE id = $1`, [apptA.rows[0].id]);
+  }
+  const storedAfterClose = await db.query(`SELECT id FROM patient_portal_documents WHERE id = $1`, [bookingDocId]);
+  assert.equal(storedAfterClose.rows.length, 1, "booking document must remain after the appointment is cancelled");
+  const afterCancel = await request("GET", `/api/staff/patients/${recordA}/dental-documents`, { token: tStaffA });
+  assert.equal(afterCancel.status, 200, JSON.stringify(afterCancel.body));
+  assert.equal(
+    (afterCancel.body.documents || []).some((row) => (row.filename || row.name) === "clearance.pdf"),
+    true,
+    JSON.stringify(afterCancel.body.documents)
+  );
+  const dentistDocs = await request("GET", `/api/dentist/patients/${recordA}/dental-documents`, { token: tDentA });
+  assert.equal(dentistDocs.status, 200, JSON.stringify(dentistDocs.body));
+  assert.equal(
+    (dentistDocs.body.documents || []).some((row) => (row.filename || row.name) === "clearance.pdf"),
+    true,
+    JSON.stringify(dentistDocs.body)
+  );
+  const dentistUpload = new FormData();
+  dentistUpload.append("file", new Blob([jpeg], { type: "image/jpeg" }), "pano.jpg");
+  dentistUpload.append("category", "xray");
+  const dentistPosted = await request("POST", `/api/dentist/patients/${recordA}/dental-documents`, {
+    token: tDentA,
+    form: dentistUpload,
+  });
+  assert.equal(dentistPosted.status, 201, JSON.stringify(dentistPosted.body));
+  const staffDocsDeny = await request("GET", `/api/staff/patients/${recordB}/dental-documents`, { token: tStaffA });
+  assert.equal(staffDocsDeny.status, 404);
+  const tPatient = tokenFor(patientA, "patient");
+  const patientBlocked = await request("GET", `/api/staff/patients/${recordA}/dental-documents`, { token: tPatient });
+  assert.equal(patientBlocked.status, 403);
+  const staffOnDentist = await request("GET", `/api/dentist/patients/${recordA}/dental-documents`, { token: tStaffA });
+  assert.equal(staffOnDentist.status, 403);
+
   const treatAllow = await request("GET", `/api/staff/patients/${recordA}/treatments`, { token: tStaffA });
   assert.equal(treatAllow.status, 200, JSON.stringify(treatAllow.body));
   assert.equal((treatAllow.body.treatments || []).map((row) => row.treatment).join(), "A filling");

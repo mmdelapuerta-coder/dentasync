@@ -180,6 +180,18 @@ function listValue(value) {
   return text || "—";
 }
 
+const RETENTION_POLICY_NOTE =
+  "Documents are kept as part of the patient's record for 5 years and are subject to review after 5 years to remain or be deleted.";
+
+const DENTAL_UPLOAD_CATEGORIES = [
+  { id: "xray", label: "X-Ray" },
+  { id: "medical_clearance", label: "Medical Clearance" },
+  { id: "prescription", label: "Prescription" },
+  { id: "lab_result", label: "Lab Result" },
+  { id: "referral", label: "Referral Letter" },
+  { id: "supporting", label: "Supporting Document" },
+];
+
 const RECORD_MENU = [
   {
     id: "personal",
@@ -393,6 +405,14 @@ function xrayFileType(document) {
   return "";
 }
 
+function documentSourceBadge(document) {
+  if (document?.sourceBadge) return document.sourceBadge;
+  if (document?.documentType === "medical_document" || document?.source === "patient_booking") {
+    return "Uploaded by Patient (Booking)";
+  }
+  return "Uploaded by Clinic";
+}
+
 function formatXrayUploaded(document) {
   if (!document?.uploadedAt) return "—";
   return new Intl.DateTimeFormat("en-US", {
@@ -439,17 +459,19 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
     addTreatment: isStaff ? api.addStaffTreatment : api.addDentistTreatment,
     updateTreatment: isStaff ? api.updateStaffTreatment : api.updateDentistTreatment,
     deleteTreatment: isStaff ? api.deleteStaffTreatment : api.deleteDentistTreatment,
-    documents: isStaff ? api.getStaffMedicalDocuments : api.getDentistMedicalDocuments,
-    viewDocument: isStaff ? api.viewStaffMedicalDocument : api.viewDentistMedicalDocument,
-    downloadDocument: isStaff ? api.downloadStaffMedicalDocument : api.downloadDentistMedicalDocument,
+    documents: isStaff ? api.getStaffDentalDocuments : api.getDentistDentalDocuments,
+    legacyDocuments: isStaff ? api.getStaffMedicalDocuments : api.getDentistMedicalDocuments,
+    viewDocument: isStaff ? api.viewStaffDentalDocument : api.viewDentistDentalDocument,
+    downloadDocument: isStaff ? api.downloadStaffDentalDocument : api.downloadDentistDentalDocument,
     reviewDocument: isStaff ? api.reviewStaffMedicalDocument : api.reviewDentistMedicalDocument,
+    reviewRetention: isStaff ? api.reviewStaffDocumentRetention : api.reviewDentistDocumentRetention,
     chart: isStaff ? api.getStaffDentalChart : api.getDentistDentalChart,
     reviewVisit: isStaff ? api.reviewStaffQueueVisit : api.reviewDentistQueueVisit,
     payments: isStaff ? api.getStaffPatientPayments : null,
-    listXrays: isStaff ? api.getStaffXrays : null,
-    uploadXray: isStaff ? api.uploadStaffXray : null,
-    viewXray: isStaff ? api.viewStaffXray : null,
-    downloadXray: isStaff ? api.downloadStaffXray : null,
+    listXrays: isStaff ? api.getStaffXrays : api.getDentistPatientXrays,
+    uploadDocument: isStaff ? api.uploadStaffDentalDocument : api.uploadDentistDentalDocument,
+    viewXray: isStaff ? api.viewStaffXray : api.viewStaffDentalDocument,
+    downloadXray: isStaff ? api.downloadStaffXray : api.downloadStaffDentalDocument,
   };
   const navigate = useNavigate();
   const { patientId } = useParams();
@@ -499,7 +521,15 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
   const [payments, setPayments] = useState([]);
   const [xrays, setXrays] = useState([]);
   const [xrayBusy, setXrayBusy] = useState(false);
+  const [uploadCategory, setUploadCategory] = useState("supporting");
+  const [uploadNotes, setUploadNotes] = useState("");
   const xrayInputRef = useRef(null);
+  const documentsMenuItem = {
+    id: "documents",
+    title: "Dental Documents",
+    description: "View and upload dental documents for this patient",
+    icon: ScanLine,
+  };
   const recordMenu = isStaff
     ? [
         ...RECORD_MENU,
@@ -509,14 +539,9 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
           description: "View amount, date, and status from clinic billing",
           icon: Banknote,
         },
-        {
-          id: "xrays",
-          title: "X-rays",
-          description: "Upload and review X-ray files for this patient",
-          icon: ScanLine,
-        },
+        documentsMenuItem,
       ]
-    : RECORD_MENU;
+    : [...RECORD_MENU, documentsMenuItem];
 
   const load = useCallback(async (options = {}) => {
     try {
@@ -601,10 +626,34 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
     try {
       const documents = await recordsApi.documents(recordId, { silent: true });
       setMedicalDocuments(documents.documents || []);
-      setMedicalDocumentsMessage(documents.message || documents.disclaimer || "");
+      setMedicalDocumentsMessage(documents.policy || documents.message || documents.disclaimer || "");
+      setXrays([]);
     } catch {
-      setMedicalDocuments([]);
-      setMedicalDocumentsMessage("");
+      let bookingDocs = [];
+      let clinicXrays = [];
+      try {
+        const documents = await recordsApi.legacyDocuments(recordId, { silent: true });
+        bookingDocs = documents.documents || [];
+        setMedicalDocumentsMessage(documents.message || documents.disclaimer || "");
+      } catch {
+        bookingDocs = [];
+      }
+      try {
+        const xrayResponse = await recordsApi.listXrays(recordId, { silent: true });
+        clinicXrays = (xrayResponse.xrays || []).map((row) => ({
+          ...row,
+          filename: row.filename || row.name,
+          category: row.category || "X-Ray",
+          sourceBadge: "Uploaded by Clinic",
+        }));
+      } catch {
+        clinicXrays = [];
+      }
+      const merged = [...bookingDocs, ...clinicXrays].filter(
+        (row, index, list) => list.findIndex((item) => String(item.id) === String(row.id)) === index
+      );
+      setMedicalDocuments(merged);
+      setXrays(clinicXrays);
     }
     if (isStaff && recordsApi.payments) {
       try {
@@ -615,16 +664,6 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
       }
     } else {
       setPayments([]);
-    }
-    if (isStaff && recordsApi.listXrays) {
-      try {
-        const xrayResponse = await recordsApi.listXrays(recordId, { silent: true });
-        setXrays(xrayResponse.xrays || []);
-      } catch {
-        setXrays([]);
-      }
-    } else {
-      setXrays([]);
     }
     return response;
   }, []);
@@ -702,15 +741,18 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
   async function uploadXray(event) {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file || !detail?.patient?.id || !recordsApi.uploadXray) return;
+    if (!file || !detail?.patient?.id || !recordsApi.uploadDocument) return;
     setXrayBusy(true);
     setError("");
     setSuccess("");
     try {
-      const response = await recordsApi.uploadXray(detail.patient.id, file);
-      setSuccess(response.message || "X-ray saved to this patient record.");
-      const xrayResponse = await recordsApi.listXrays(detail.patient.id, { silent: true });
-      setXrays(xrayResponse.xrays || []);
+      const response = await recordsApi.uploadDocument(detail.patient.id, file, {
+        category: uploadCategory,
+        notes: uploadNotes,
+      });
+      setSuccess(response.message || "Document saved to this patient record.");
+      setUploadNotes("");
+      await refreshPatientDetail(detail.patient.id, { silent: true });
     } catch (uploadError) {
       setError(uploadError.message);
     } finally {
@@ -1538,7 +1580,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
           </section>
           ) : null}
 
-          {recordSection === "clinical" ? (
+          {recordSection === "clinical" || recordSection === "documents" || recordSection === "xrays" ? (
           <section className="glass-card profile-section">
             <div className="card-heading">
               <div>
@@ -2130,14 +2172,26 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
 
           <section
             ref={filesSectionRef}
-            className={`glass-card dentist-medical-docs uploaded-files-folder ${
+            className={`glass-card dentist-medical-docs dentist-xray-section uploaded-files-folder ${
               filesOpen ? "is-open" : ""
             }`}
           >
-            <div className="card-heading uploaded-files-folder__heading">
-              <div>
-                <span className="eyebrow">Patient uploads</span>
-                <h2>Dental Documents</h2>
+            <div className="dentist-xray-section__header uploaded-files-folder__heading">
+              <div className="dentist-xray-section__title">
+                <span className="dentist-xray-section__icon" aria-hidden="true">
+                  <ScanLine size={20} />
+                </span>
+                <div>
+                  <span className="eyebrow">Clinical records</span>
+                  <h2>
+                    Dental Documents
+                    {medicalDocuments.length ? (
+                      <span className="uploaded-files-count" aria-label={`${medicalDocuments.length} uploaded files`}>
+                        {medicalDocuments.length}
+                      </span>
+                    ) : null}
+                  </h2>
+                </div>
               </div>
               <button
                 type="button"
@@ -2148,53 +2202,77 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                 <FolderOpen size={16} /> {filesOpen ? "Hide files" : "Open folder"}
               </button>
             </div>
+            <p className="muted-copy dentist-xray-section__hint">{RETENTION_POLICY_NOTE}</p>
             {filesOpen ? (
               <>
-                <p className="muted-copy">
-                  Files this patient uploaded while booking. The name is the description they entered.
-                  Viewing a file does not automatically grant medical clearance.
-                </p>
+                <div className="dentist-xray-section__actions dentist-document-upload">
+                  <label className="field">
+                    <span>Document type</span>
+                    <select value={uploadCategory} onChange={(event) => setUploadCategory(event.target.value)}>
+                      {DENTAL_UPLOAD_CATEGORIES.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Notes (optional)</span>
+                    <input
+                      type="text"
+                      value={uploadNotes}
+                      onChange={(event) => setUploadNotes(event.target.value)}
+                      placeholder="Label or notes for this file"
+                    />
+                  </label>
+                  <input
+                    ref={xrayInputRef}
+                    type="file"
+                    accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
+                    hidden
+                    onChange={uploadXray}
+                  />
+                  <button
+                    type="button"
+                    className="button button--primary button--compact"
+                    disabled={xrayBusy}
+                    onClick={() => xrayInputRef.current?.click()}
+                  >
+                    <Upload size={16} aria-hidden="true" />
+                    {xrayBusy ? "Uploading…" : "Upload document"}
+                  </button>
+                </div>
                 {medicalDocuments.length ? (
                   <div className="table-wrap">
-                    <table className="data-table">
+                    <table className="data-table dentist-xray-list">
                       <thead>
                         <tr>
-                          <th>Document</th>
-                          <th>Filename</th>
+                          <th>File name</th>
+                          <th>Type</th>
+                          <th>Source</th>
                           <th>Uploaded</th>
-                          <th>Appointment</th>
-                          <th>Status</th>
+                          <th>Retention review</th>
                           <th>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
                         {medicalDocuments.map((document) => (
-                          <tr key={document.id}>
-                            <td data-label="Document">
-                              <strong>{document.name || document.category || "Uploaded file"}</strong>
+                          <tr key={document.id} className="dentist-xray-file">
+                            <td data-label="File name">
+                              <strong className="dentist-xray-file__name">{document.filename || document.name || "Uploaded file"}</strong>
                             </td>
-                            <td data-label="Filename">{document.filename || "—"}</td>
-                            <td data-label="Uploaded">
-                              {document.uploadedAt
-                                ? new Intl.DateTimeFormat("en-US", {
-                                    dateStyle: "medium",
-                                    timeStyle: "short",
-                                  }).format(new Date(document.uploadedAt))
-                                : "—"}
-                            </td>
-                            <td data-label="Appointment">
-                              {document.appointment?.service
-                                ? `${document.appointment.service}${
-                                    document.appointment.date
-                                      ? ` · ${formatDentistDate(document.appointment.date)}`
-                                      : ""
-                                  }`
-                                : "Not linked"}
-                            </td>
-                            <td className="status-text" data-label="Status">
-                              {document.status === "reviewed"
-                                ? `Reviewed${document.reviewedByName ? ` by ${document.reviewedByName}` : ""}`
-                                : "Uploaded"}
+                            <td data-label="Type">{document.category || xrayFileType(document) || "Supporting Document"}</td>
+                            <td data-label="Source">{documentSourceBadge(document)}</td>
+                            <td data-label="Uploaded">{formatXrayUploaded(document)}</td>
+                            <td data-label="Retention review">
+                              <span>{document.retentionLabel || "Active"}</span>
+                              <p className="muted-copy dentist-xray-file__details">
+                                {document.retentionReviewAt
+                                  ? new Intl.DateTimeFormat("en-US", { dateStyle: "medium" }).format(
+                                      new Date(document.retentionReviewAt)
+                                    )
+                                  : "—"}
+                              </p>
                             </td>
                             <td data-label="Actions">
                               <div className="dental-docs-actions">
@@ -2212,33 +2290,61 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                                 >
                                   Download
                                 </button>
-                                {document.status !== "reviewed" ? (
-                                  <button
-                                    type="button"
-                                    className="button button--secondary button--compact"
-                                    disabled={medicalDocumentsBusy === document.id}
-                                    onClick={async () => {
-                                      setMedicalDocumentsBusy(document.id);
-                                      try {
-                                        const response = await recordsApi.reviewDocument(
-                                          detail.patient.id,
-                                          document.id
-                                        );
-                                        setMedicalDocuments((current) =>
-                                          current.map((item) =>
-                                            item.id === document.id ? response.document : item
-                                          )
-                                        );
-                                        setSuccess(response.message);
-                                      } catch (reviewError) {
-                                        setError(reviewError.message);
-                                      } finally {
-                                        setMedicalDocumentsBusy("");
-                                      }
-                                    }}
-                                  >
-                                    Mark reviewed
-                                  </button>
+                                {document.retentionStatus === "pending_review" ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="button button--secondary button--compact"
+                                      disabled={medicalDocumentsBusy === document.id}
+                                      onClick={async () => {
+                                        setMedicalDocumentsBusy(document.id);
+                                        try {
+                                          const response = await recordsApi.reviewRetention(
+                                            detail.patient.id,
+                                            document.id,
+                                            "retain"
+                                          );
+                                          setMedicalDocuments((current) =>
+                                            current.map((item) =>
+                                              item.id === document.id ? response.document : item
+                                            )
+                                          );
+                                          setSuccess(response.message);
+                                        } catch (reviewError) {
+                                          setError(reviewError.message);
+                                        } finally {
+                                          setMedicalDocumentsBusy("");
+                                        }
+                                      }}
+                                    >
+                                      Keep (Retain)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="button button--danger button--compact"
+                                      disabled={medicalDocumentsBusy === document.id}
+                                      onClick={async () => {
+                                        setMedicalDocumentsBusy(document.id);
+                                        try {
+                                          await recordsApi.reviewRetention(
+                                            detail.patient.id,
+                                            document.id,
+                                            "delete"
+                                          );
+                                          setMedicalDocuments((current) =>
+                                            current.filter((item) => item.id !== document.id)
+                                          );
+                                          setSuccess("Document deleted after 5-year review.");
+                                        } catch (reviewError) {
+                                          setError(reviewError.message);
+                                        } finally {
+                                          setMedicalDocumentsBusy("");
+                                        }
+                                      }}
+                                    >
+                                      Delete
+                                    </button>
+                                  </>
                                 ) : null}
                               </div>
                             </td>
@@ -2248,16 +2354,20 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                     </table>
                   </div>
                 ) : (
-                  <p className="muted-copy">
-                    {medicalDocumentsMessage || "No dental documents have been uploaded for this patient."}
-                  </p>
+                  <div className="dentist-xray-empty">
+                    <span className="dentist-xray-empty__icon" aria-hidden="true">
+                      <ScanLine size={22} />
+                    </span>
+                    <h3>No dental documents on this record</h3>
+                    <p>Upload a PDF, JPG, PNG, or WEBP file, including existing X-rays, to keep it with this patient.</p>
+                  </div>
                 )}
               </>
             ) : (
               <p className="muted-copy uploaded-files-folder__hint">
                 {medicalDocuments.length
                   ? `${medicalDocuments.length} file${medicalDocuments.length === 1 ? "" : "s"} on file. Open the folder to review.`
-                  : "Open the folder to review files this patient uploaded with a booking."}
+                  : "Open the folder to review booking uploads and clinic files on this patient record."}
               </p>
             )}
           </section>
@@ -2321,100 +2431,6 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
             </section>
           ) : null}
 
-          {isStaff && (recordSection === "xrays" || recordSection === "clinical") ? (
-            <section className="glass-card profile-section dentist-xray-section">
-              <div className="dentist-xray-section__header">
-                <div className="dentist-xray-section__title">
-                  <span className="dentist-xray-section__icon" aria-hidden="true">
-                    <ScanLine size={20} />
-                  </span>
-                  <div>
-                    <span className="eyebrow">Imaging</span>
-                    <h2>
-                      X-rays
-                      {xrays.length ? (
-                        <span className="uploaded-files-count" aria-label={`${xrays.length} uploaded files`}>
-                          {xrays.length}
-                        </span>
-                      ) : null}
-                    </h2>
-                    <p className="muted-copy dentist-xray-section__hint">
-                      PDF, JPG, PNG, or WEBP. Files stay on this patient record after reload.
-                    </p>
-                  </div>
-                </div>
-                <div className="dentist-xray-section__actions">
-                  <input
-                    ref={xrayInputRef}
-                    type="file"
-                    accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
-                    hidden
-                    onChange={uploadXray}
-                  />
-                  <button
-                    type="button"
-                    className="button button--primary button--compact"
-                    disabled={xrayBusy}
-                    onClick={() => xrayInputRef.current?.click()}
-                  >
-                    <Upload size={16} aria-hidden="true" />
-                    {xrayBusy ? "Uploading…" : "Upload X-ray"}
-                  </button>
-                </div>
-              </div>
-              {xrays.length ? (
-                <ul className="dentist-xray-list">
-                  {xrays.map((document) => {
-                    const typeLabel = xrayFileType(document);
-                    return (
-                      <li key={document.id} className="dentist-xray-file">
-                        <div className="dentist-xray-file__meta">
-                          <strong className="dentist-xray-file__name">{document.name || "X-ray"}</strong>
-                          <p className="dentist-xray-file__details">
-                            {typeLabel ? <span>{typeLabel}</span> : null}
-                            <span>{formatXrayUploaded(document)}</span>
-                          </p>
-                        </div>
-                        <div className="dental-docs-actions">
-                          <button
-                            type="button"
-                            className="button button--primary button--compact"
-                            onClick={() => viewXray(document)}
-                          >
-                            View
-                          </button>
-                          <button
-                            type="button"
-                            className="button button--secondary button--compact"
-                            onClick={() => downloadXray(document)}
-                          >
-                            Download
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : (
-                <div className="dentist-xray-empty">
-                  <span className="dentist-xray-empty__icon" aria-hidden="true">
-                    <ScanLine size={22} />
-                  </span>
-                  <h3>No X-rays on this record</h3>
-                  <p>Upload a PDF, JPG, PNG, or WEBP file to keep it with this patient.</p>
-                  <button
-                    type="button"
-                    className="button button--primary button--compact"
-                    disabled={xrayBusy}
-                    onClick={() => xrayInputRef.current?.click()}
-                  >
-                    <Upload size={16} aria-hidden="true" />
-                    {xrayBusy ? "Uploading…" : "Upload X-ray"}
-                  </button>
-                </div>
-              )}
-            </section>
-          ) : null}
         </div>
       ) : null}
 
