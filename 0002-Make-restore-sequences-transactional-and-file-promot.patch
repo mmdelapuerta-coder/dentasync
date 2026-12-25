@@ -1,0 +1,787 @@
+From 9bff34b9e68bb53da9a8c720854a3f0a46d91cdd Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Mon, 21 Dec 2026 09:02:29 -0800
+Subject: [PATCH 2/2] Make restore sequences transactional and file promotion
+ recoverable.
+
+---
+ backend/docs/backup-recovery.md            |   4 +-
+ backend/services/backupRecovery.js         | 207 +++++++++++++++------
+ backend/services/backupRestorePaths.js     | 103 +++++++++-
+ backend/test/backupRecovery.test.js        | 178 +++++++++++++++++-
+ backend/test/backupUploadMigration.test.js |  18 +-
+ 5 files changed, 441 insertions(+), 69 deletions(-)
+
+diff --git a/backend/docs/backup-recovery.md b/backend/docs/backup-recovery.md
+index 03cc138..a5bfd75 100644
+--- a/backend/docs/backup-recovery.md
++++ b/backend/docs/backup-recovery.md
+@@ -64,7 +64,7 @@ Packed `.dsb` file members must stay under these upload roots (relative to the r
+ - `uploads/admin-document-sync`
+ - `uploads/medical-documents`
+ 
+-Absolute paths, drive letters, UNC paths, `..` traversal, duplicate destinations, and symlink escapes are rejected. The complete manifest and checksums are checked before any database restore or file write. File bytes are staged, then promoted only after the database restore commits. Invalid archives abort without writing unrelated files.
++Absolute paths, drive letters, UNC paths, `..` traversal, duplicate destinations, and symlink escapes are rejected. The complete manifest and checksums are checked before any database restore or file write. File bytes are staged under the allowed upload roots, then promoted only after the database restore commits. A durable journal under `uploads/.dsb-restore` records staged paths. If promotion fails after the database commit, the restore is recorded as failed with recovery stage `restore_files_pending`; retrying the same archive resumes file promotion without truncating again. The restore is not reported complete until both the database commit and file promotion succeed. Invalid archives abort without writing unrelated files.
+ 
+ Corrupt archives, missing packed files, wrong encryption keys, and interrupted jobs must fail. Do not treat them as successful restores.
+ 
+@@ -84,6 +84,6 @@ Passing local tests does not mean production recovery is ready. Live Cron, off-s
+ 
+ - Patient portal documents, prescription PDFs, and X-rays open for the same patient ids as the backup.
+ - File checksums match the manifest.
+-- Sequences and foreign keys load. A `.dsb` restore advances owned SERIAL/IDENTITY sequences only for tables whose rows were restored, using `GREATEST(current next value, restored MAX + 1)` so an existing sequence is not rewound. Empty restored tables leave the next insert at a valid ID (`1` after `TRUNCATE RESTART IDENTITY`). `setval()` is not transaction-safe; restore snapshots sequence state and reapplies the snapshot after `ROLLBACK`. PostgreSQL dump test restore still uses `pg_restore` for dump archives.
++- Sequences and foreign keys load. A `.dsb` restore takes `ACCESS EXCLUSIVE` locks on tables whose data is restored, then advances only those tables' owned SERIAL/IDENTITY sequences with transactional `ALTER SEQUENCE ... RESTART WITH`. The next value is `GREATEST(current next value, restored MAX + 1)` so an existing sequence is not rewound. Empty restored tables leave the next insert at a valid ID (`1` after `TRUNCATE RESTART IDENTITY` unless the sequence was already ahead). Excluded tables keep their rows and sequence state. `setval()` is not used. Concurrent inserts into restored tables wait on the table lock until the database transaction commits; the session advisory restore lock does not block ordinary application inserts after that commit, including during file promotion. PostgreSQL dump test restore still uses `pg_restore` for dump archives.
+ - Encryption key is present on the recovered host.
+ - Off-site copy still lists the archive used for the drill.
+diff --git a/backend/services/backupRecovery.js b/backend/services/backupRecovery.js
+index d4be412..76bc27e 100644
+--- a/backend/services/backupRecovery.js
++++ b/backend/services/backupRecovery.js
+@@ -17,6 +17,14 @@ const {
+   abortStagedRestoreFiles,
+   DEFAULT_ROOTS,
+ } = require("./backupFiles");
++const {
++  restoreJournalPath,
++  writeRestoreJournal,
++  readRestoreJournal,
++  deleteRestoreJournal,
++  journalFromStaged,
++  stagedFromJournal,
++} = require("./backupRestorePaths");
+ const { createOffsiteStore, objectPrefix } = require("./backupOffsite");
+ const { tryPgDump } = require("./backupPgDump");
+ const {
+@@ -42,6 +50,8 @@ const FORMAT_VERSION = 2;
+ const SUPPORTED_FORMATS = new Set([1, 2]);
+ const BACKUP_LOCK = 87412001;
+ const RESTORE_LOCK = 87412002;
++const RESTORE_FILES_PENDING = "restore_files_pending";
++const RESTORE_PRODUCTION_DONE = "production_restored";
+ const MAX_BACKUP_BYTES = 80 * 1024 * 1024;
+ const EXCLUDED_TABLES = new Set(["admin_portal_backups"]);
+ const ENVELOPE = Buffer.from("DSBENC1");
+@@ -101,32 +111,17 @@ async function listOwnedSequences(client, tableNames) {
+   return owned;
+ }
+ 
+-async function snapshotOwnedSequences(client, tableNames) {
+-  const owned = await listOwnedSequences(client, tableNames);
+-  const snapshot = [];
+-  for (const item of owned) {
+-    const state = await client.query(
+-      `SELECT last_value, is_called FROM ${quoteQualifiedRelation(item.seq)}`
+-    );
+-    snapshot.push({
+-      table: item.table,
+-      column: item.column,
+-      seq: item.seq,
+-      lastValue: Number(state.rows[0].last_value),
+-      isCalled: Boolean(state.rows[0].is_called),
+-    });
++function sequenceRestartValue(desiredNext) {
++  const value = Number(desiredNext);
++  if (!Number.isSafeInteger(value) || value < 1) {
++    throw new Error("Invalid sequence restart value during restore.");
+   }
+-  return snapshot;
++  return value;
+ }
+ 
+-async function restoreSequenceSnapshots(client, snapshot) {
+-  for (const item of snapshot || []) {
+-    await client.query(`SELECT setval($1::regclass, $2::bigint, $3::boolean)`, [
+-      item.seq,
+-      item.lastValue,
+-      item.isCalled,
+-    ]);
+-  }
++async function lockRestoredTables(client, tableNames) {
++  if (!tableNames?.length) return;
++  await client.query(`LOCK TABLE ${tableNames.map(quoteIdent).join(", ")} IN ACCESS EXCLUSIVE MODE`);
+ }
+ 
+ async function advanceRestoredSequences(client, tableNames) {
+@@ -142,14 +137,16 @@ async function advanceRestoredSequences(client, tableNames) {
+     const lastValue = Number(current.rows[0].last_value);
+     const isCalled = Boolean(current.rows[0].is_called);
+     const currentNext = isCalled ? lastValue + 1 : lastValue;
++    let desiredNext;
+     if (restoredMax == null) {
+-      if (currentNext > 1) continue;
+-      await client.query(`SELECT setval($1::regclass, 1, false)`, [item.seq]);
+-      continue;
+-    }
+-    const desiredNext = restoredMax + 1;
+-    if (currentNext >= desiredNext) continue;
+-    await client.query(`SELECT setval($1::regclass, $2::bigint, true)`, [item.seq, restoredMax]);
++      if (currentNext >= 1) continue;
++      desiredNext = 1;
++    } else {
++      desiredNext = Math.max(currentNext, restoredMax + 1);
++      if (desiredNext === currentNext) continue;
++    }
++    const restart = sequenceRestartValue(desiredNext);
++    await client.query(`ALTER SEQUENCE ${quoteQualifiedRelation(item.seq)} RESTART WITH ${restart}`);
+   }
+ }
+ 
+@@ -1520,8 +1517,10 @@ function createBackupRecoveryService({
+ 
+   async function applyParsedTables(client, parsed) {
+     const currentTables = new Set(await listPublicTables());
+-    const restoreNames = (parsed.tableOrder || Object.keys(parsed.tables)).filter((name) => currentTables.has(name));
+-    const sequenceSnapshot = await snapshotOwnedSequences(client, restoreNames);
++    const restoreNames = (parsed.tableOrder || Object.keys(parsed.tables)).filter(
++      (name) => currentTables.has(name) && !EXCLUDED_TABLES.has(name)
++    );
++    await lockRestoredTables(client, restoreNames);
+     if (restoreNames.length) {
+       await client.query(`TRUNCATE ${restoreNames.map(quoteIdent).join(", ")} RESTART IDENTITY CASCADE`);
+     }
+@@ -1536,14 +1535,41 @@ function createBackupRecoveryService({
+     }
+     await advanceRestoredSequences(client, restoreNames);
+     if (typeof testHooks.afterSequences === "function") {
+-      await testHooks.afterSequences({ client, restoreNames, sequenceSnapshot });
++      await testHooks.afterSequences({ client, restoreNames });
+     }
+     const verified = {};
+     for (const name of restoreNames) {
+       const count = await client.query(`SELECT COUNT(*)::int AS count FROM ${quoteIdent(name)}`);
+       verified[name] = count.rows[0].count;
+     }
+-    return { restoreNames, verified, sequenceSnapshot };
++    return { restoreNames, verified };
++  }
++
++  async function setRestoreRecoveryStage(backupId, stage, detail) {
++    try {
++      await db.query(
++        `UPDATE admin_portal_backups
++         SET recovery_stage = $2,
++             verification_detail = $3
++         WHERE id = $1`,
++        [backupId, stage, detail || null]
++      );
++    } catch (error) {
++      if (error?.code !== "42703") throw error;
++    }
++  }
++
++  async function promoteRestoredFiles({ backupId, staged, journalFile, resume = false }) {
++    if (typeof testHooks.beforeFilePromote === "function") {
++      await testHooks.beforeFilePromote({ backupId, staged, journalFile, resume });
++    }
++    if (!staged.length) {
++      deleteRestoreJournal(journalFile);
++      return;
++    }
++    writeRestoreJournal(journalFile, journalFromStaged(backupId, staged, "db_committed"));
++    commitStagedRestoreFiles(staged, { journalFile, backupId, phase: "db_committed" });
++    deleteRestoreJournal(journalFile);
+   }
+ 
+   async function validatePostgresDump({ row, buffer, actor }) {
+@@ -1800,13 +1826,11 @@ function createBackupRecoveryService({
+       const files = restoreUploadFiles(parsed.files?.included || [], { cwd: process.cwd(), dryRun: true });
+       const client = typeof db.connect === "function" ? await db.connect() : db;
+       const shouldRelease = client !== db;
+-      let sequenceSnapshot = [];
+       let drillDir = null;
+       try {
+         await client.query("BEGIN");
+         await client.query("SET LOCAL session_replication_role = replica");
+         const applied = await applyParsedTables(client, parsed);
+-        sequenceSnapshot = applied.sequenceSnapshot || [];
+         const sample = {
+           users: applied.verified.users ?? null,
+           clinic_patient_records: applied.verified.clinic_patient_records ?? null,
+@@ -1822,7 +1846,6 @@ function createBackupRecoveryService({
+         fs.rmSync(drillDir, { recursive: true, force: true });
+         drillDir = null;
+         await client.query("ROLLBACK");
+-        await restoreSequenceSnapshots(client, sequenceSnapshot);
+         await db.query(
+           `UPDATE admin_portal_backups
+            SET recovery_stage = $2,
+@@ -1857,7 +1880,6 @@ function createBackupRecoveryService({
+         };
+       } catch (error) {
+         await client.query("ROLLBACK").catch(() => {});
+-        await restoreSequenceSnapshots(client, sequenceSnapshot).catch(() => {});
+         if (drillDir) {
+           fs.rmSync(drillDir, { recursive: true, force: true });
+         }
+@@ -1919,6 +1941,59 @@ function createBackupRecoveryService({
+       }
+       const parsed = parseAndValidatePayload(await loadArchiveBuffer(row), row.checksum_sha256);
+       validatePackedRestoreManifest(parsed.files?.included || [], { roots: DEFAULT_ROOTS });
++      const cwd = process.cwd();
++      const journalFile = restoreJournalPath(row.id, cwd);
++      const existingJournal = readRestoreJournal(journalFile);
++      if (existingJournal?.phase === "files_staged") {
++        abortStagedRestoreFiles(stagedFromJournal(existingJournal));
++        deleteRestoreJournal(journalFile);
++      }
++      if (existingJournal?.phase === "db_committed" && String(existingJournal.backupId) === String(row.id)) {
++        try {
++          await setRestoreRecoveryStage(
++            row.id,
++            RESTORE_FILES_PENDING,
++            "Database restore already committed. File promotion is incomplete and can be retried."
++          );
++          await promoteRestoredFiles({
++            backupId: row.id,
++            staged: stagedFromJournal(existingJournal),
++            journalFile,
++            resume: true,
++          });
++          await setRestoreRecoveryStage(
++            row.id,
++            RESTORE_PRODUCTION_DONE,
++            `Production restore completed after retrying file promotion for archive ${row.id}.`
++          );
++          await recordOperation({
++            backupId: row.id,
++            operation: "restore",
++            status: "success",
++            actor,
++            detail: "Resumed file promotion after a previous restore left files pending.",
++          });
++          return {
++            restored: true,
++            resumed: true,
++            backup: publicBackup({ ...row, recovery_stage: RESTORE_PRODUCTION_DONE }),
++            safetyBackup: null,
++            verifiedRowCounts: {},
++            restoredTables: [],
++          };
++        } catch (error) {
++          await recordOperation({
++            backupId: row.id,
++            operation: "restore",
++            status: "failed",
++            actor,
++            detail: error.message,
++          });
++          error.status = error.status || 500;
++          throw error;
++        }
++      }
++
+       let safety = null;
+       if (createSafety) {
+         try {
+@@ -1943,28 +2018,48 @@ function createBackupRecoveryService({
+ 
+       const client = typeof db.connect === "function" ? await db.connect() : db;
+       const shouldRelease = client !== db;
+-      let sequenceSnapshot = [];
+       let stagedFiles = [];
++      let dbCommitted = false;
+       try {
+         const staged = stageRestoreUploadFiles(parsed.files?.included || [], {
+-          cwd: process.cwd(),
++          cwd,
+           roots: DEFAULT_ROOTS,
+           dryRun: false,
+         });
+         stagedFiles = staged.staged;
++        if (stagedFiles.length) {
++          writeRestoreJournal(journalFile, journalFromStaged(row.id, stagedFiles, "files_staged"));
++        }
+         await client.query("BEGIN");
+         await client.query("SET LOCAL session_replication_role = replica");
+         const applied = await applyParsedTables(client, parsed);
+-        sequenceSnapshot = applied.sequenceSnapshot || [];
++        if (typeof testHooks.beforeCommit === "function") {
++          await testHooks.beforeCommit({ client, applied });
++        }
+         await client.query("COMMIT");
+-        try {
+-          commitStagedRestoreFiles(stagedFiles);
++        dbCommitted = true;
++        if (stagedFiles.length) {
++          writeRestoreJournal(journalFile, journalFromStaged(row.id, stagedFiles, "db_committed"));
++          await setRestoreRecoveryStage(
++            row.id,
++            RESTORE_FILES_PENDING,
++            "Database restore committed. File promotion is not finished."
++          );
++          await promoteRestoredFiles({
++            backupId: row.id,
++            staged: stagedFiles,
++            journalFile,
++            resume: false,
++          });
+           stagedFiles = [];
+-        } catch (fileError) {
+-          await restoreSequenceSnapshots(client, sequenceSnapshot).catch(() => {});
+-          abortStagedRestoreFiles(stagedFiles);
+-          throw fileError;
++        } else {
++          deleteRestoreJournal(journalFile);
+         }
++        await setRestoreRecoveryStage(
++          row.id,
++          RESTORE_PRODUCTION_DONE,
++          `Production restore completed for archive ${row.id}.`
++        );
+         await recordOperation({
+           backupId: row.id,
+           operation: "restore",
+@@ -1974,15 +2069,19 @@ function createBackupRecoveryService({
+         });
+         return {
+           restored: true,
+-          backup: publicBackup(row),
++          backup: publicBackup({ ...row, recovery_stage: RESTORE_PRODUCTION_DONE }),
+           safetyBackup: safety,
+           verifiedRowCounts: applied.verified,
+           restoredTables: applied.restoreNames,
+         };
+       } catch (error) {
+-        await client.query("ROLLBACK").catch(() => {});
+-        await restoreSequenceSnapshots(client, sequenceSnapshot).catch(() => {});
+-        abortStagedRestoreFiles(stagedFiles);
++        if (!dbCommitted) {
++          await client.query("ROLLBACK").catch(() => {});
++          abortStagedRestoreFiles(stagedFiles);
++          deleteRestoreJournal(journalFile);
++        } else {
++          writeRestoreJournal(journalFile, journalFromStaged(row.id, stagedFiles, "db_committed"));
++        }
+         await recordOperation({
+           backupId: row.id,
+           operation: "restore",
+@@ -1990,7 +2089,7 @@ function createBackupRecoveryService({
+           actor,
+           detail: error.message,
+         });
+-        error.status = 500;
++        error.status = error.status || 500;
+         throw error;
+       } finally {
+         if (shouldRelease) client.release();
+@@ -2314,7 +2413,7 @@ module.exports = {
+   createBackupScheduleJob,
+   createInternalBackupCronHandler,
+   productionRestoreAllowed,
+-  snapshotOwnedSequences,
+-  restoreSequenceSnapshots,
+   advanceRestoredSequences,
++  RESTORE_FILES_PENDING,
++  RESTORE_PRODUCTION_DONE,
+ };
+diff --git a/backend/services/backupRestorePaths.js b/backend/services/backupRestorePaths.js
+index b1d3dbb..8794708 100644
+--- a/backend/services/backupRestorePaths.js
++++ b/backend/services/backupRestorePaths.js
+@@ -220,6 +220,62 @@ function validatePackedRestoreManifest(files, { roots } = {}) {
+   return prepared;
+ }
+ 
++function safeBackupId(backupId) {
++  const cleaned = String(backupId || "").replace(/[^a-zA-Z0-9._-]/g, "_");
++  if (!cleaned) throw restorePathError("Archive path rejected (empty or malformed path).");
++  return cleaned.slice(0, 80);
++}
++
++function restoreJournalPath(backupId, cwd = process.cwd()) {
++  const dir = path.resolve(cwd, "uploads", ".dsb-restore");
++  return path.join(dir, `${safeBackupId(backupId)}.journal.json`);
++}
++
++function writeRestoreJournal(file, state) {
++  if (!file) return;
++  fs.mkdirSync(path.dirname(file), { recursive: true });
++  const tmp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
++  fs.writeFileSync(tmp, JSON.stringify(state));
++  fs.renameSync(tmp, file);
++}
++
++function readRestoreJournal(file) {
++  if (!file || !fs.existsSync(file)) return null;
++  try {
++    return JSON.parse(fs.readFileSync(file, "utf8"));
++  } catch {
++    return null;
++  }
++}
++
++function deleteRestoreJournal(file) {
++  try {
++    if (file && fs.existsSync(file)) fs.unlinkSync(file);
++  } catch {
++    /* journal cleanup is best-effort */
++  }
++}
++
++function journalFromStaged(backupId, staged, phase) {
++  return {
++    version: 1,
++    backupId,
++    phase,
++    files: (staged || []).map((item) => ({
++      tmp: item.tmp || null,
++      dest: item.dest,
++      rootAbs: item.rootAbs,
++      relativePath: item.relativePath,
++      sha256: item.sha256 || null,
++      promoted: Boolean(item.promoted),
++    })),
++  };
++}
++
++function stagedFromJournal(journal) {
++  return (journal?.files || []).map((item) => ({ ...item }));
++}
++
+ function abortStagedRestoreFiles(staged) {
+   for (const item of staged || []) {
+     try {
+@@ -230,19 +286,47 @@ function abortStagedRestoreFiles(staged) {
+   }
+ }
+ 
+-function commitStagedRestoreFiles(staged) {
++function destAlreadyPromoted(item) {
++  if (!item?.dest || !fs.existsSync(item.dest)) return false;
++  const existing = fs.lstatSync(item.dest);
++  if (existing.isSymbolicLink() || existing.isDirectory()) return false;
++  if (item.sha256) {
++    const digest = crypto.createHash("sha256").update(fs.readFileSync(item.dest)).digest("hex");
++    return digest === String(item.sha256).toLowerCase();
++  }
++  return true;
++}
++
++function commitStagedRestoreFiles(staged, { journalFile, backupId, phase = "db_committed" } = {}) {
+   for (const item of staged || []) {
+     assertNoSymlinkEscape(item.dest, item.rootAbs);
++    if (item.promoted || destAlreadyPromoted(item)) {
++      if (item.tmp && fs.existsSync(item.tmp)) {
++        try {
++          fs.unlinkSync(item.tmp);
++        } catch {
++          /* leftover staging cleanup is best-effort */
++        }
++      }
++      item.tmp = null;
++      item.promoted = true;
++      if (journalFile) writeRestoreJournal(journalFile, journalFromStaged(backupId, staged, phase));
++      continue;
++    }
++    if (!item.tmp || !fs.existsSync(item.tmp)) {
++      throw new Error(`Staged restore file is missing for ${item.relativePath || item.dest}.`);
++    }
+     if (fs.existsSync(item.dest)) {
+       const existing = fs.lstatSync(item.dest);
+       if (existing.isSymbolicLink() || existing.isDirectory()) {
+-        abortStagedRestoreFiles(staged);
+         throw restorePathError("Archive path rejected (symlink escape).");
+       }
+       fs.unlinkSync(item.dest);
+     }
+     fs.renameSync(item.tmp, item.dest);
+     item.tmp = null;
++    item.promoted = true;
++    if (journalFile) writeRestoreJournal(journalFile, journalFromStaged(backupId, staged, phase));
+   }
+ }
+ 
+@@ -273,7 +357,14 @@ function stageRestoreUploadFiles(files, { cwd, roots, dryRun = false } = {}) {
+         } finally {
+           fs.closeSync(fd);
+         }
+-        staged.push({ tmp, dest: resolved.dest, rootAbs: resolved.rootAbs, relativePath: item.relativePath });
++        staged.push({
++          tmp,
++          dest: resolved.dest,
++          rootAbs: resolved.rootAbs,
++          relativePath: item.relativePath,
++          sha256: item.sha256 || null,
++          promoted: false,
++        });
+       }
+       restored.push({
+         relativePath: item.relativePath,
+@@ -317,4 +408,10 @@ module.exports = {
+   abortStagedRestoreFiles,
+   restoreUploadFiles,
+   isInsideResolved,
++  restoreJournalPath,
++  writeRestoreJournal,
++  readRestoreJournal,
++  deleteRestoreJournal,
++  journalFromStaged,
++  stagedFromJournal,
+ };
+diff --git a/backend/test/backupRecovery.test.js b/backend/test/backupRecovery.test.js
+index 7216a3b..0dcdd3c 100644
+--- a/backend/test/backupRecovery.test.js
++++ b/backend/test/backupRecovery.test.js
+@@ -22,6 +22,19 @@ const {
+   FORMAT_VERSION,
+ } = require("../services/backupRecovery");
+ const { createS3CompatMock } = require("../services/s3CompatMock");
++const { restoreJournalPath, readRestoreJournal } = require("../services/backupRestorePaths");
++
++function sequenceNext(entry) {
++  if (!entry) return null;
++  return entry.is_called ? Number(entry.last_value) + 1 : Number(entry.last_value);
++}
++
++function assertPathInside(root, target) {
++  const relative = path.relative(path.resolve(root), path.resolve(target));
++  assert.notEqual(relative, "");
++  assert.equal(relative.startsWith(".."), false);
++  assert.equal(path.isAbsolute(relative), false);
++}
+ 
+ function createMemoryDb(options = {}) {
+   const tables = {
+@@ -43,6 +56,7 @@ function createMemoryDb(options = {}) {
+   const locks = new Set();
+   const sequences = options.sequences || {};
+   let snapshot = null;
++  let sequenceSnapshot = null;
+ 
+   function clone(value) {
+     if (Buffer.isBuffer(value)) return Buffer.from(value);
+@@ -91,6 +105,7 @@ function createMemoryDb(options = {}) {
+     }
+     if (text.trim() === "BEGIN") {
+       snapshot = clone(tables);
++      sequenceSnapshot = clone(sequences);
+       return { rows: [] };
+     }
+     if (text.trim() === "ROLLBACK") {
+@@ -99,10 +114,19 @@ function createMemoryDb(options = {}) {
+         Object.assign(tables, snapshot);
+         snapshot = null;
+       }
++      if (sequenceSnapshot) {
++        for (const key of Object.keys(sequences)) delete sequences[key];
++        Object.assign(sequences, sequenceSnapshot);
++        sequenceSnapshot = null;
++      }
+       return { rows: [] };
+     }
+     if (text.trim() === "COMMIT") {
+       snapshot = null;
++      sequenceSnapshot = null;
++      return { rows: [] };
++    }
++    if (text.includes("LOCK TABLE")) {
+       return { rows: [] };
+     }
+     if (text.includes("FROM pg_class")) {
+@@ -318,14 +342,16 @@ function createMemoryDb(options = {}) {
+       if (!seq) return { rows: [] };
+       return { rows: [{ column_name: seq.column || "id", seq: seq.seq }] };
+     }
+-    if (text.includes("setval(")) {
+-      const seqName = params[0];
+-      const entry = Object.values(sequences).find((item) => item.seq === seqName);
+-      if (entry) {
+-        entry.last_value = Number(params[1]);
+-        entry.is_called = params.length > 2 ? Boolean(params[2]) : true;
++    if (text.includes("ALTER SEQUENCE") && text.includes("RESTART WITH")) {
++      const quoted = [...text.matchAll(/"([a-zA-Z0-9_]+)"/g)].map((match) => match[1]);
++      const seqName = quoted.length >= 2 ? `${quoted[0]}.${quoted[1]}` : quoted[0];
++      const restart = Number(text.match(/RESTART WITH (\d+)/)?.[1]);
++      const entry = Object.values(sequences).find((item) => item.seq === seqName || item.seq.endsWith(`.${seqName}`));
++      if (entry && Number.isFinite(restart)) {
++        entry.last_value = restart;
++        entry.is_called = false;
+       }
+-      return { rows: [{ setval: params[1] }] };
++      return { rows: [] };
+     }
+     if (text.includes("last_value") && text.includes("is_called")) {
+       const quoted = [...text.matchAll(/"([a-zA-Z0-9_]+)"/g)].map((match) => match[1]);
+@@ -1009,7 +1035,141 @@ test("restored tables advance sequences without rewinding excluded tables", asyn
+   assert.equal(restored.restored, true);
+   assert.equal(db.tables.appointments[0].id, 9);
+   assert.equal(db.tables.kept_items[0].id, 50);
+-  assert.equal(db.sequences.appointments.last_value, 9);
+-  assert.equal(db.sequences.appointments.is_called, true);
++  assert.equal(sequenceNext(db.sequences.appointments), 10);
+   assert.equal(db.sequences.kept_items.last_value, 50);
++  assert.equal(db.sequences.kept_items.is_called, true);
++});
++
++test("database failure after sequence handling does not promote staged files", async () => {
++  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-db-fail-"));
++  const previous = process.cwd();
++  process.chdir(cwd);
++  try {
++    const body = Buffer.from("%PDF-1.4 db-fail\n%%EOF\n");
++    fs.mkdirSync(path.join(cwd, "uploads", "prescriptions"), { recursive: true });
++    fs.writeFileSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf"), body);
++    const db = createMemoryDb();
++    db.query = ((original) =>
++      async function patched(sql, params) {
++        if (String(sql).includes("FROM prescription_pdfs")) {
++          return { rows: [{ id: "pdf-1", stored_name: "rx.pdf", byte_size: body.length }] };
++        }
++        return original(sql, params);
++      })(db.query.bind(db));
++    const backup = await createBackupRecoveryService({
++      db,
++      env: { BACKUP_SKIP_PG_DUMP: "true" },
++      notifyAdmin: async () => 0,
++    }).createBackup({ type: "manual", actor: { id: "admin-1" } });
++    fs.unlinkSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf"));
++    db.tables.users = [{ id: "live", email: "live@example.test" }];
++    const failing = createBackupRecoveryService({
++      db,
++      env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ALLOW_PRODUCTION_RESTORE: "true" },
++      notifyAdmin: async () => 0,
++      testHooks: {
++        async afterSequences() {
++          throw new Error("forced database failure after sequences");
++        },
++      },
++    });
++    await assert.rejects(
++      () =>
++        failing.restoreBackup({
++          backupId: backup.id,
++          confirmation: "RESTORE",
++          actor: { id: "admin-1" },
++          mode: "production",
++          createSafety: false,
++        }),
++      /forced database failure after sequences/
++    );
++    assert.equal(db.tables.users[0].id, "live");
++    assert.equal(fs.existsSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf")), false);
++    assert.equal(readRestoreJournal(restoreJournalPath(backup.id, cwd)), null);
++    const leftovers = fs.existsSync(path.join(cwd, "uploads"))
++      ? fs.readdirSync(path.join(cwd, "uploads"), { recursive: true }).map((item) => String(item))
++      : [];
++    assert.equal(leftovers.some((item) => item.includes("dsb-staging")), false);
++    assert.equal(db.operations.at(-1).status, "failed");
++    assert.equal(db.operations.at(-1).operation, "restore");
++  } finally {
++    process.chdir(previous);
++  }
++});
++
++test("file promotion failure after commit is recoverable and not marked complete", async () => {
++  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ds-file-fail-"));
++  const previous = process.cwd();
++  process.chdir(cwd);
++  try {
++    const body = Buffer.from("%PDF-1.4 file-fail\n%%EOF\n");
++    fs.mkdirSync(path.join(cwd, "uploads", "prescriptions"), { recursive: true });
++    fs.writeFileSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf"), body);
++    const db = createMemoryDb();
++    db.query = ((original) =>
++      async function patched(sql, params) {
++        if (String(sql).includes("FROM prescription_pdfs")) {
++          return { rows: [{ id: "pdf-1", stored_name: "rx.pdf", byte_size: body.length }] };
++        }
++        return original(sql, params);
++      })(db.query.bind(db));
++    const backup = await createBackupRecoveryService({
++      db,
++      env: { BACKUP_SKIP_PG_DUMP: "true" },
++      notifyAdmin: async () => 0,
++    }).createBackup({ type: "manual", actor: { id: "admin-1" } });
++    fs.unlinkSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf"));
++    db.tables.users = [{ id: "changed", email: "changed@example.test" }];
++    const failing = createBackupRecoveryService({
++      db,
++      env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ALLOW_PRODUCTION_RESTORE: "true" },
++      notifyAdmin: async () => 0,
++      testHooks: {
++        async beforeFilePromote() {
++          throw new Error("forced file promotion failure");
++        },
++      },
++    });
++    await assert.rejects(
++      () =>
++        failing.restoreBackup({
++          backupId: backup.id,
++          confirmation: "RESTORE",
++          actor: { id: "admin-1" },
++          mode: "production",
++          createSafety: false,
++        }),
++      /forced file promotion failure/
++    );
++    assert.equal(db.tables.users[0].id, "p1");
++    assert.equal(fs.existsSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf")), false);
++    const journal = readRestoreJournal(restoreJournalPath(backup.id, cwd));
++    assert.equal(journal.phase, "db_committed");
++    assert.equal(db.backups.find((item) => item.id === backup.id).recovery_stage, "restore_files_pending");
++    assert.equal(db.operations.at(-1).status, "failed");
++    for (const file of journal.files) {
++      assertPathInside(path.join(cwd, "uploads"), file.tmp || file.dest);
++      if (file.tmp) assert.equal(fs.existsSync(file.tmp), true);
++    }
++    const retry = await createBackupRecoveryService({
++      db,
++      env: { BACKUP_SKIP_PG_DUMP: "true", BACKUP_ALLOW_PRODUCTION_RESTORE: "true" },
++      notifyAdmin: async () => 0,
++    }).restoreBackup({
++      backupId: backup.id,
++      confirmation: "RESTORE",
++      actor: { id: "admin-1" },
++      mode: "production",
++      createSafety: false,
++    });
++    assert.equal(retry.restored, true);
++    assert.equal(retry.resumed, true);
++    assert.equal(fs.existsSync(path.join(cwd, "uploads", "prescriptions", "rx.pdf")), true);
++    assert.equal(readRestoreJournal(restoreJournalPath(backup.id, cwd)), null);
++    assert.equal(db.operations.at(-1).status, "success");
++    assert.equal(db.backups.find((item) => item.id === backup.id).recovery_stage, "production_restored");
++  } finally {
++    process.chdir(previous);
++  }
+ });
+diff --git a/backend/test/backupUploadMigration.test.js b/backend/test/backupUploadMigration.test.js
+index 0eaaf41..fb1f892 100644
+--- a/backend/test/backupUploadMigration.test.js
++++ b/backend/test/backupUploadMigration.test.js
+@@ -25,6 +25,18 @@ function adminPool() {
+   });
+ }
+ 
++async function postgresReady() {
++  const pool = adminPool();
++  try {
++    await pool.query("SELECT 1");
++    return true;
++  } catch {
++    return false;
++  } finally {
++    await pool.end().catch(() => {});
++  }
++}
++
+ function wrapDb(pool) {
+   async function withSearchPath(work) {
+     const client = await pool.connect();
+@@ -45,7 +57,11 @@ function wrapDb(pool) {
+   };
+ }
+ 
+-test("legacy backup catalog can be upgraded and accept a v1 upload without restoring", { skip: !enabled }, async () => {
++test("legacy backup catalog can be upgraded and accept a v1 upload without restoring", { skip: !enabled }, async (t) => {
++  if (!(await postgresReady())) {
++    t.skip("Local PostgreSQL is not available.");
++    return;
++  }
+   const pool = adminPool();
+   const db = wrapDb(pool);
+ 
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,281 @@
+From 5010f52d81410c6a1bfcb701062e70a3f76d682e Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Mon, 21 Dec 2026 17:11:10 -0800
+Subject: [PATCH] Return Create .dsb as soon as the job starts so Render does
+ not drop the browser request.
+
+---
+ backend/routes/adminBackup.js          | 37 ++++++++++++++++++-----
+ backend/services/backupPgDump.js       | 23 +++++++++++++-
+ backend/services/backupRecovery.js     |  9 +++++-
+ backend/test/backupRecovery.test.js    | 22 ++++++++++----
+ frontend/src/pages/AdminBackupPage.jsx | 42 ++++++++++++++++++++++++--
+ 5 files changed, 115 insertions(+), 18 deletions(-)
+
+diff --git a/backend/routes/adminBackup.js b/backend/routes/adminBackup.js
+index 0f8acfc..db2aefd 100644
+--- a/backend/routes/adminBackup.js
++++ b/backend/routes/adminBackup.js
+@@ -129,8 +129,21 @@ function attachAdminBackupRoutes(router, { db }) {
+   });
+ 
+   router.post("/backups", async (req, res) => {
++    let startedId = null;
+     try {
+-      const backup = await backups.createBackup({ type: "manual", actor: req.admin });
++      const backup = await backups.createBackup({
++        type: "manual",
++        actor: req.admin,
++        onStarted(row) {
++          startedId = row?.id || null;
++          if (res.headersSent) return;
++          res.status(202).json({
++            started: true,
++            backupId: startedId,
++            message: "Clinic backup started. This page keeps checking until the archive is stored.",
++          });
++        },
++      });
+       await audit(db, req, {
+         action: "create_backup",
+         targetType: "backup",
+@@ -139,20 +152,28 @@ function attachAdminBackupRoutes(router, { db }) {
+         result: "success",
+         detail: `Manual backup stored (${backup.byteSize} bytes).`,
+       });
+-      return res.status(201).json({
+-        message:
+-          backup.fileCoverage?.status === "incomplete"
+-            ? "Database backup saved. Uploaded X-rays and PDFs were missing on this server and were not packed. This is not a full file recovery."
+-            : "Backup created successfully.",
+-        backup,
+-      });
++      if (!res.headersSent) {
++        return res.status(201).json({
++          message:
++            backup.fileCoverage?.status === "incomplete"
++              ? "Database backup saved. Uploaded X-rays and PDFs were missing on this server and were not packed. This is not a full file recovery."
++              : "Backup created successfully.",
++          backup,
++        });
++      }
++      return undefined;
+     } catch (error) {
+       await audit(db, req, {
+         action: "create_backup",
+         targetType: "backup",
++        targetId: startedId,
+         result: "failed",
+         detail: error.message,
+       });
++      if (res.headersSent) {
++        console.error("Clinic backup failed after the page was told it started.", error.message);
++        return undefined;
++      }
+       return sendServiceError(res, error, "Unable to create backup.");
+     }
+   });
+diff --git a/backend/services/backupPgDump.js b/backend/services/backupPgDump.js
+index b6647fa..0bd736a 100644
+--- a/backend/services/backupPgDump.js
++++ b/backend/services/backupPgDump.js
+@@ -4,6 +4,8 @@ const { execFile, spawn } = require("child_process");
+ const zlib = require("zlib");
+ const { connectionArgs, toolEnv, safeToolError } = require("./backupPgCustom");
+ 
++const MAX_INNER_DUMP_GZIP_BYTES = 16 * 1024 * 1024;
++
+ function runVersion() {
+   return new Promise((resolve) => {
+     execFile("pg_dump", ["--version"], { timeout: 15_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+@@ -19,9 +21,11 @@ function capturePlainDump(env = process.env) {
+     const gzip = zlib.createGzip();
+     const out = [];
+     let sqlBytes = 0;
++    let gzipBytes = 0;
+     let stderr = "";
+     let spawnError = null;
+     let timedOut = false;
++    let tooLarge = false;
+ 
+     const timer = setTimeout(() => {
+       timedOut = true;
+@@ -33,7 +37,15 @@ function capturePlainDump(env = process.env) {
+       gzip.write(chunk);
+     });
+     child.stdout.on("end", () => gzip.end());
+-    gzip.on("data", (chunk) => out.push(chunk));
++    gzip.on("data", (chunk) => {
++      gzipBytes += chunk.length;
++      if (gzipBytes > MAX_INNER_DUMP_GZIP_BYTES) {
++        tooLarge = true;
++        child.kill();
++        return;
++      }
++      out.push(chunk);
++    });
+     child.stderr.on("data", (chunk) => {
+       stderr += chunk.toString("utf8");
+       if (stderr.length > 4000) stderr = stderr.slice(-4000);
+@@ -48,6 +60,15 @@ function capturePlainDump(env = process.env) {
+       if (!gzipEnded || exitCode === null) return;
+       clearTimeout(timer);
+       const gzipped = Buffer.concat(out);
++      if (tooLarge) {
++        resolve({
++          error: new Error("Inner pg_dump exceeded 16 MB gzip. Use Create PostgreSQL backup for the full dump."),
++          stderr,
++          sqlBytes,
++          gzipped,
++        });
++        return;
++      }
+       if (spawnError || timedOut || exitCode !== 0) {
+         resolve({
+           error: spawnError || new Error(timedOut ? "pg_dump timed out" : "pg_dump failed"),
+diff --git a/backend/services/backupRecovery.js b/backend/services/backupRecovery.js
+index f15b2f2..b85c615 100644
+--- a/backend/services/backupRecovery.js
++++ b/backend/services/backupRecovery.js
+@@ -797,7 +797,7 @@ function createBackupRecoveryService({
+     });
+   }
+ 
+-  async function createBackup({ type = "manual", actor = null, notes = null, scheduleSlot = null } = {}) {
++  async function createBackup({ type = "manual", actor = null, notes = null, scheduleSlot = null, onStarted = null } = {}) {
+     return withLock(BACKUP_LOCK, async () => {
+       const started = Date.now();
+       let inserted;
+@@ -833,6 +833,13 @@ function createBackupRecoveryService({
+         );
+       }
+       const record = inserted.rows[0];
++      if (typeof onStarted === "function") {
++        try {
++          onStarted(publicBackup(record));
++        } catch {
++          /* the caller already answered the browser */
++        }
++      }
+       try {
+         const dump = await dumpTables();
+         const policy = applySecretPolicy(dump.tables, env);
+diff --git a/backend/test/backupRecovery.test.js b/backend/test/backupRecovery.test.js
+index 7afcb22..f0c4fc5 100644
+--- a/backend/test/backupRecovery.test.js
++++ b/backend/test/backupRecovery.test.js
+@@ -707,9 +707,19 @@ test("backup routes reject non-admin accounts and allow administrators", async (
+   const admin = await startPortal("admin");
+   try {
+     const created = await fetch(`${admin.url}/backups`, { method: "POST" });
+-    assert.equal(created.status, 201);
++    assert.ok(created.status === 201 || created.status === 202);
+     const body = await created.json();
+-    assert.equal(body.backup.status, "success");
++    let backup = body.backup;
++    if (created.status === 202) {
++      assert.equal(body.started, true);
++      for (let attempt = 0; attempt < 40 && (!backup || backup.status === "in_progress"); attempt += 1) {
++        await new Promise((resolve) => setTimeout(resolve, 25));
++        const listedWait = await fetch(`${admin.url}/backups`);
++        const overviewWait = await listedWait.json();
++        backup = (overviewWait.backups || []).find((item) => item.id === body.backupId) || overviewWait.latestAttemptedBackup;
++      }
++    }
++    assert.equal(backup.status, "success");
+     assert.match(JSON.stringify(body), /^(?!.*JWT_SECRET).*$/);
+ 
+     const listed = await fetch(`${admin.url}/backups`);
+@@ -718,21 +728,21 @@ test("backup routes reject non-admin accounts and allow administrators", async (
+     assert.equal(overview.availableCount, 1);
+     assert.equal(overview.offsite.status, "Off-site Backup Not Configured");
+ 
+-    const blockedPhrase = await fetch(`${admin.url}/backups/${body.backup.id}/restore`, {
++    const blockedPhrase = await fetch(`${admin.url}/backups/${backup.id}/restore`, {
+       method: "POST",
+       headers: { "Content-Type": "application/json" },
+       body: JSON.stringify({ confirmation: "please", mode: "production" }),
+     });
+     assert.equal(blockedPhrase.status, 400);
+ 
+-    const blocked = await fetch(`${admin.url}/backups/${body.backup.id}/restore`, {
++    const blocked = await fetch(`${admin.url}/backups/${backup.id}/restore`, {
+       method: "POST",
+       headers: { "Content-Type": "application/json" },
+       body: JSON.stringify({ confirmation: "RESTORE", mode: "production" }),
+     });
+     assert.equal(blocked.status, 403);
+ 
+-    const isolated = await fetch(`${admin.url}/backups/${body.backup.id}/restore`, {
++    const isolated = await fetch(`${admin.url}/backups/${backup.id}/restore`, {
+       method: "POST",
+       headers: { "Content-Type": "application/json" },
+       body: JSON.stringify({ mode: "isolated" }),
+@@ -741,7 +751,7 @@ test("backup routes reject non-admin accounts and allow administrators", async (
+     const isolatedBody = await isolated.json();
+     assert.equal(isolatedBody.isolated, true);
+ 
+-    const download = await fetch(`${admin.url}/backups/${body.backup.id}/download`);
++    const download = await fetch(`${admin.url}/backups/${backup.id}/download`);
+     assert.equal(download.status, 200);
+     assert.ok((await download.arrayBuffer()).byteLength > 0);
+   } finally {
+diff --git a/frontend/src/pages/AdminBackupPage.jsx b/frontend/src/pages/AdminBackupPage.jsx
+index 05e1491..43195c0 100644
+--- a/frontend/src/pages/AdminBackupPage.jsx
++++ b/frontend/src/pages/AdminBackupPage.jsx
+@@ -239,11 +239,49 @@ export function AdminBackupPage() {
+     setBusy("create");
+     try {
+       const response = await api.createAdminBackup();
+-      pushToast(response.message || "Backup created.");
++      if (!response?.started) {
++        pushToast(response.message || "Backup created.");
++        await load();
++        return;
++      }
++      pushToast(response.message || "Clinic backup started.");
++      const deadline = Date.now() + 180000;
++      let finished = null;
++      while (Date.now() < deadline) {
++        await new Promise((resolve) => window.setTimeout(resolve, 2000));
++        const next = await api.getAdminBackups();
++        setData(next);
++        setError("");
++        const match = (next.backups || []).find((item) => item.id === response.backupId) || next.latestAttemptedBackup;
++        if (match && match.status !== "in_progress" && !next.activeJob) {
++          finished = match;
++          break;
++        }
++      }
++      if (!finished) {
++        setError("The clinic backup is still running. Refresh this page in a moment. Wi-Fi is not required to stay connected while Render finishes the job.");
++        return;
++      }
++      if (finished.status === "failed") {
++        const reason = finished.errorDetail || "Clinic backup failed.";
++        setError(reason);
++        pushToast(reason, "error");
++        return;
++      }
++      pushToast(
++        finished.limitedFileCoverage
++          ? "Database backup saved. Uploaded X-rays and PDFs were missing on this server and were not packed."
++          : "Backup created successfully."
++      );
+       await load();
+     } catch (createError) {
+-      pushToast(createError.message, "error");
++      const dropped = /could not be completed|check the connection|failed to fetch/i.test(createError.message || "");
++      const message = dropped
++        ? "The backup request closed before the server answered. Refresh this page and read the latest attempt. That message is not a Wi-Fi outage."
++        : createError.message;
++      pushToast(message, "error");
+       await load();
++      setError(message);
+     } finally {
+       setBusy("");
+     }
+-- 
+2.56.1.windows.1
+

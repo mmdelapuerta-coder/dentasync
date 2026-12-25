@@ -1,0 +1,390 @@
+From ec773ba844e65837b299384f962c58d0fc12740f Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Tue, 22 Dec 2026 06:09:37 -0800
+Subject: [PATCH] Polish Staff Patient Record X-rays layout without changing
+ upload behavior.
+
+The X-rays card now uses a clearer imaging header, file count, structured file rows, and an empty state with the same upload, view, and download actions.
+---
+ frontend/src/index.css                        | 150 ++++++++++++++++++
+ frontend/src/pages/DentistRecordsPage.jsx     | 144 +++++++++++------
+ .../src/pages/branchPatientRecords.test.js    |   5 +
+ 3 files changed, 247 insertions(+), 52 deletions(-)
+
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 4e2d581..42607d0 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -3668,13 +3668,144 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+   overflow-x: hidden;
+ }
+ 
++.dentist-xray-section {
++  display: grid;
++  gap: 0.95rem;
++}
++
++.dentist-xray-section__header {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: flex-start;
++  justify-content: space-between;
++  gap: 0.85rem 1rem;
++  min-width: 0;
++}
++
++.dentist-xray-section__title {
++  display: flex;
++  align-items: flex-start;
++  gap: 0.75rem;
++  min-width: 0;
++  flex: 1 1 14rem;
++}
++
++.dentist-xray-section__title h2 {
++  display: flex;
++  align-items: center;
++  flex-wrap: wrap;
++  gap: 0.35rem;
++  margin: 0.1rem 0 0.25rem;
++}
++
++.dentist-xray-section__icon {
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  flex-shrink: 0;
++  width: 2.4rem;
++  height: 2.4rem;
++  border-radius: 12px;
++  color: var(--amethyst-700);
++  background: var(--amethyst-100);
++}
++
++.dentist-xray-section__hint {
++  margin: 0;
++  max-width: 36rem;
++}
++
+ .dentist-xray-section__actions {
+   display: flex;
+   flex-wrap: wrap;
++  align-items: center;
++  justify-content: flex-end;
+   gap: 0.5rem;
+   max-width: 100%;
+ }
+ 
++.dentist-xray-section__actions .button,
++.dentist-xray-empty .button {
++  width: auto;
++}
++
++.dentist-xray-list {
++  display: grid;
++  gap: 0.55rem;
++  margin: 0;
++  padding: 0;
++  list-style: none;
++}
++
++.dentist-xray-file {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  justify-content: space-between;
++  gap: 0.7rem 1rem;
++  min-width: 0;
++  padding: 0.8rem 0.9rem;
++  border: 1px solid var(--border);
++  border-radius: 14px;
++  background: #fff;
++}
++
++.dentist-xray-file__meta {
++  display: grid;
++  gap: 0.22rem;
++  min-width: 0;
++  flex: 1 1 12rem;
++}
++
++.dentist-xray-file__name {
++  overflow-wrap: anywhere;
++  font-size: 0.88rem;
++}
++
++.dentist-xray-file__details {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 0.35rem 0.75rem;
++  margin: 0;
++  color: var(--text-muted);
++  font-size: 0.72rem;
++  font-weight: 650;
++}
++
++.dentist-xray-empty {
++  display: grid;
++  justify-items: start;
++  gap: 0.4rem;
++  min-width: 0;
++  padding: 1.1rem 1rem;
++  border: 1px dashed var(--border-strong);
++  border-radius: 14px;
++  background: var(--surface-muted);
++}
++
++.dentist-xray-empty__icon {
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  width: 2.2rem;
++  height: 2.2rem;
++  margin-bottom: 0.15rem;
++  border-radius: 10px;
++  color: var(--amethyst-700);
++  background: #fff;
++}
++
++.dentist-xray-empty h3 {
++  margin: 0;
++  font-size: 0.95rem;
++}
++
++.dentist-xray-empty p {
++  margin: 0 0 0.35rem;
++  color: var(--text-muted);
++  font-size: 0.8rem;
++}
++
+ .staff-record-payments__table {
+   min-width: 0;
+ }
+@@ -3695,6 +3826,25 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+     flex-direction: row;
+     align-items: center;
+   }
++
++  .dentist-xray-section__header,
++  .dentist-xray-file {
++    flex-direction: column;
++    align-items: stretch;
++  }
++
++  .dentist-xray-section__actions,
++  .dentist-xray-file .dental-docs-actions,
++  .dentist-xray-empty .button {
++    width: 100%;
++  }
++
++  .dentist-xray-section__actions .button,
++  .dentist-xray-file .dental-docs-actions .button,
++  .dentist-xray-empty .button {
++    width: 100%;
++    justify-content: center;
++  }
+ }
+ 
+ @media (max-width: 760px) {
+diff --git a/frontend/src/pages/DentistRecordsPage.jsx b/frontend/src/pages/DentistRecordsPage.jsx
+index fe76931..e5dacee 100644
+--- a/frontend/src/pages/DentistRecordsPage.jsx
++++ b/frontend/src/pages/DentistRecordsPage.jsx
+@@ -12,6 +12,7 @@ import {
+   Plus,
+   ScanLine,
+   Search,
++  Upload,
+   ShieldCheck,
+   UserRound,
+ } from "lucide-react";
+@@ -376,6 +377,29 @@ function formatMoney(value) {
+   return `₱${Number(value || 0).toFixed(2)}`;
+ }
+ 
++function xrayFileType(document) {
++  const mime = String(document?.mimeType || document?.mime_type || "").toLowerCase();
++  if (mime === "application/pdf") return "PDF";
++  if (mime === "image/jpeg") return "JPG";
++  if (mime === "image/png") return "PNG";
++  if (mime === "image/webp") return "WEBP";
++  const name = String(document?.name || document?.filename || "").toLowerCase();
++  const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
++  if (extension === "jpeg") return "JPG";
++  if (extension === "jpg" || extension === "png" || extension === "pdf" || extension === "webp") {
++    return extension.toUpperCase();
++  }
++  return "";
++}
++
++function formatXrayUploaded(document) {
++  if (!document?.uploadedAt) return "—";
++  return new Intl.DateTimeFormat("en-US", {
++    dateStyle: "medium",
++    timeStyle: "short",
++  }).format(new Date(document.uploadedAt));
++}
++
+ function procedureStatusLabel(status) {
+   const value = String(status || "").toLowerCase();
+   if (value === "planned" || value === "pending") return "Pending";
+@@ -2293,10 +2317,25 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+ 
+           {isStaff && (recordSection === "xrays" || recordSection === "clinical") ? (
+             <section className="glass-card profile-section dentist-xray-section">
+-              <div className="card-heading uploaded-files-folder__heading">
+-                <div>
+-                  <span className="eyebrow">Imaging</span>
+-                  <h2>X-rays</h2>
++              <div className="dentist-xray-section__header">
++                <div className="dentist-xray-section__title">
++                  <span className="dentist-xray-section__icon" aria-hidden="true">
++                    <ScanLine size={20} />
++                  </span>
++                  <div>
++                    <span className="eyebrow">Imaging</span>
++                    <h2>
++                      X-rays
++                      {xrays.length ? (
++                        <span className="uploaded-files-count" aria-label={`${xrays.length} uploaded files`}>
++                          {xrays.length}
++                        </span>
++                      ) : null}
++                    </h2>
++                    <p className="muted-copy dentist-xray-section__hint">
++                      PDF, JPG, PNG, or WEBP. Files stay on this patient record after reload.
++                    </p>
++                  </div>
+                 </div>
+                 <div className="dentist-xray-section__actions">
+                   <input
+@@ -2312,60 +2351,61 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
+                     disabled={xrayBusy}
+                     onClick={() => xrayInputRef.current?.click()}
+                   >
++                    <Upload size={16} aria-hidden="true" />
+                     {xrayBusy ? "Uploading…" : "Upload X-ray"}
+                   </button>
+                 </div>
+               </div>
+-              <p className="muted-copy">PDF, JPG, PNG, or WEBP. Files stay on this patient record after reload.</p>
+               {xrays.length ? (
+-                <div className="table-wrap">
+-                  <table className="data-table">
+-                    <thead>
+-                      <tr>
+-                        <th>File</th>
+-                        <th>Uploaded</th>
+-                        <th>Actions</th>
+-                      </tr>
+-                    </thead>
+-                    <tbody>
+-                      {xrays.map((document) => (
+-                        <tr key={document.id}>
+-                          <td data-label="File">
+-                            <strong>{document.name || "X-ray"}</strong>
+-                          </td>
+-                          <td data-label="Uploaded">
+-                            {document.uploadedAt
+-                              ? new Intl.DateTimeFormat("en-US", {
+-                                  dateStyle: "medium",
+-                                  timeStyle: "short",
+-                                }).format(new Date(document.uploadedAt))
+-                              : "—"}
+-                          </td>
+-                          <td data-label="Actions">
+-                            <div className="dental-docs-actions">
+-                              <button
+-                                type="button"
+-                                className="button button--primary button--compact"
+-                                onClick={() => viewXray(document)}
+-                              >
+-                                View
+-                              </button>
+-                              <button
+-                                type="button"
+-                                className="button button--secondary button--compact"
+-                                onClick={() => downloadXray(document)}
+-                              >
+-                                Download
+-                              </button>
+-                            </div>
+-                          </td>
+-                        </tr>
+-                      ))}
+-                    </tbody>
+-                  </table>
+-                </div>
++                <ul className="dentist-xray-list">
++                  {xrays.map((document) => {
++                    const typeLabel = xrayFileType(document);
++                    return (
++                      <li key={document.id} className="dentist-xray-file">
++                        <div className="dentist-xray-file__meta">
++                          <strong className="dentist-xray-file__name">{document.name || "X-ray"}</strong>
++                          <p className="dentist-xray-file__details">
++                            {typeLabel ? <span>{typeLabel}</span> : null}
++                            <span>{formatXrayUploaded(document)}</span>
++                          </p>
++                        </div>
++                        <div className="dental-docs-actions">
++                          <button
++                            type="button"
++                            className="button button--primary button--compact"
++                            onClick={() => viewXray(document)}
++                          >
++                            View
++                          </button>
++                          <button
++                            type="button"
++                            className="button button--secondary button--compact"
++                            onClick={() => downloadXray(document)}
++                          >
++                            Download
++                          </button>
++                        </div>
++                      </li>
++                    );
++                  })}
++                </ul>
+               ) : (
+-                <p className="muted-copy staff-record-empty">No X-rays have been uploaded for this patient.</p>
++                <div className="dentist-xray-empty">
++                  <span className="dentist-xray-empty__icon" aria-hidden="true">
++                    <ScanLine size={22} />
++                  </span>
++                  <h3>No X-rays on this record</h3>
++                  <p>Upload a PDF, JPG, PNG, or WEBP file to keep it with this patient.</p>
++                  <button
++                    type="button"
++                    className="button button--primary button--compact"
++                    disabled={xrayBusy}
++                    onClick={() => xrayInputRef.current?.click()}
++                  >
++                    <Upload size={16} aria-hidden="true" />
++                    {xrayBusy ? "Uploading…" : "Upload X-ray"}
++                  </button>
++                </div>
+               )}
+             </section>
+           ) : null}
+diff --git a/frontend/src/pages/branchPatientRecords.test.js b/frontend/src/pages/branchPatientRecords.test.js
+index 29645e6..af07066 100644
+--- a/frontend/src/pages/branchPatientRecords.test.js
++++ b/frontend/src/pages/branchPatientRecords.test.js
+@@ -18,7 +18,12 @@ test("patient record screens clear cached rows when the assigned branch changes"
+   assert.match(dentist, /recordsPath/);
+   assert.match(dentist, /Payment Information/);
+   assert.match(dentist, /dentist-xray-section/);
++  assert.match(dentist, /dentist-xray-list/);
++  assert.match(dentist, /dentist-xray-empty/);
++  assert.match(dentist, /No X-rays on this record/);
+   assert.match(dentist, /uploadStaffXray/);
++  assert.match(dentist, /viewXray/);
++  assert.match(dentist, /downloadXray/);
+   assert.doesNotMatch(staffLayout, /\/dentist\/patient-records/);
+   assert.doesNotMatch(staffLayout, /Request Record Access/);
+   assert.doesNotMatch(staffLayout, /\/dentist\/dashboard/);
+-- 
+2.56.1.windows.1
+

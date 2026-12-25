@@ -1,0 +1,285 @@
+From 10358536ead5c2b4a949d58fd23b62acdbc8bb32 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Mon, 21 Dec 2026 18:33:31 -0800
+Subject: [PATCH] Remove Patient Dashboard book-visit and check-in cards.
+
+Keep queue ticket, next visit, booking, and Queue page check-in. Tighten remaining dashboard spacing and drop unused dashboard-only styles.
+---
+ frontend/src/components/SkeletonScreen.jsx |  5 ---
+ frontend/src/index.css                     | 33 +++++-------------
+ frontend/src/pages/DashboardPage.jsx       | 40 +---------------------
+ frontend/src/pages/dashboardCards.test.js  | 40 ++++++++++++++++++++++
+ frontend/src/patientPortalPremium.css      | 30 +---------------
+ 5 files changed, 50 insertions(+), 98 deletions(-)
+ create mode 100644 frontend/src/pages/dashboardCards.test.js
+
+diff --git a/frontend/src/components/SkeletonScreen.jsx b/frontend/src/components/SkeletonScreen.jsx
+index eba6601..dc49bec 100644
+--- a/frontend/src/components/SkeletonScreen.jsx
++++ b/frontend/src/components/SkeletonScreen.jsx
+@@ -89,11 +89,6 @@ function Cards({ portal }) {
+           <Line className="skeleton-line--text skeleton-line--on-brand" />
+         </div>
+       </section>
+-      <section className="glass-card patient-checkin-card">
+-        <Line className="skeleton-line--eyebrow" />
+-        <Line className="skeleton-line--title" />
+-        <Line className="skeleton-line--text" />
+-      </section>
+       <section className="metrics-grid">
+         {Array.from({ length: 4 }, (_, index) => (
+           <article className="metric-card" key={index}>
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index d513834..4ec8152 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -1584,7 +1584,7 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+ /* Dashboard */
+ .dashboard-page {
+   display: grid;
+-  gap: 1.35rem;
++  gap: 1.2rem;
+ }
+ 
+ .dashboard-welcome {
+@@ -1637,6 +1637,11 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+   box-shadow: 0 20px 36px rgba(69, 33, 100, 0.25);
+ }
+ 
++.next-visit-card > .button {
++  z-index: 1;
++  flex-shrink: 0;
++}
++
+ .next-visit-card::after {
+   position: absolute;
+   top: -4rem;
+@@ -1687,11 +1692,6 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+   gap: 0.34rem;
+ }
+ 
+-.next-visit-card--empty p {
+-  color: rgba(255,255,255,.76);
+-  font-size: 0.82rem;
+-}
+-
+ .metrics-grid {
+   display: grid;
+   grid-template-columns: repeat(4, minmax(0, 1fr));
+@@ -1753,6 +1753,7 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+ .dashboard-lower-grid {
+   display: grid;
+   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
++  align-items: stretch;
+   gap: 0.9rem;
+ }
+ 
+@@ -4518,8 +4519,6 @@ body:has(.fab-menu.is-open) .patient-assistant__panel {
+ .checkin-card__actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+ .checkin-card__appointments { width: 100%; display: grid; gap: .25rem; }
+ .checkin-card__appointments small { color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; font-size: .65rem; }
+-.patient-checkin-card { margin-top: 1rem; }
+-.patient-checkin-card__actions { display: flex; flex-wrap: wrap; gap: .65rem; align-items: flex-start; }
+ .patient-qr-checkin { display: grid; gap: .75rem; width: min(100%, 420px); }
+ .patient-qr-panel,
+ .patient-qr-success {
+@@ -4969,14 +4968,12 @@ body:has(.fab-menu.is-open) .patient-assistant__panel {
+   .mobile-nav__link span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+   .mobile-nav__link.is-active { color: var(--amethyst-700); background: var(--amethyst-100); }
+   .dashboard-welcome { align-items: flex-start; flex-direction: column; gap: .7rem; }
+-  .dashboard-page { gap: 1.05rem; }
++  .dashboard-page { gap: 1rem; }
+   .next-visit-card { align-items: flex-start; flex-wrap: wrap; gap: .85rem; padding: 1.15rem 1.15rem 1.2rem; }
+   .next-visit-card h2 { font-size: 1.18rem; }
+   .next-visit-card .button { width: 100%; }
+   .next-visit-card__details { display: grid; grid-template-columns: 1fr 1fr; }
+   .next-visit-card__details span:last-child { grid-column: 1 / -1; }
+-  .portal-shell .patient-checkin-card { padding: 1.05rem 1.1rem 1.15rem; }
+-  .portal-shell .patient-checkin-card__actions { margin-top: .75rem; padding-right: 3.4rem; }
+   .metrics-grid { gap: .65rem; }
+   .metric-card { padding: .85rem; }
+   .metric-card > strong {
+@@ -4988,16 +4985,7 @@ body:has(.fab-menu.is-open) .patient-assistant__panel {
+   .metric-card > small {
+     white-space: normal;
+   }
+-  .patient-checkin-card__actions {
+-    flex-direction: column;
+-    align-items: stretch;
+-    gap: .7rem;
+-  }
+   .patient-qr-checkin { width: 100%; }
+-  .patient-checkin-card__actions > .button {
+-    width: 100%;
+-    justify-content: center;
+-  }
+   .dashboard-page .staff-heading-actions {
+     display: grid;
+     gap: .55rem;
+@@ -5361,11 +5349,6 @@ body:has(.fab-menu.is-open) .patient-assistant__panel {
+   }
+ }
+ 
+-@media (max-width: 760px) and (max-height: 850px) {
+-  .dashboard-welcome p {
+-    display: none;
+-  }
+-}
+ 
+ @media (max-width: 390px) {
+   .booking-progress {
+diff --git a/frontend/src/pages/DashboardPage.jsx b/frontend/src/pages/DashboardPage.jsx
+index 503ff1b..2269960 100644
+--- a/frontend/src/pages/DashboardPage.jsx
++++ b/frontend/src/pages/DashboardPage.jsx
+@@ -14,7 +14,6 @@ import {
+ import { api } from "../api";
+ import { useAuth } from "../useAuth";
+ import { DetailLink, ErrorState, LoadingState } from "../components/UI";
+-import { PatientQrCheckInScanner } from "../components/PatientQrCheckInScanner";
+ import { DashboardLiveQueue } from "../components/DashboardLiveQueue";
+ import { PatientQueueTicket } from "../components/PatientQueueTicket";
+ import { getPatientNotificationTarget } from "../patientNotificationNav";
+@@ -206,44 +205,7 @@ export function DashboardPage() {
+             View appointment <ArrowRight size={17} />
+           </button>
+         </section>
+-      ) : (
+-        <section className="next-visit-card next-visit-card--empty">
+-          <div className="next-visit-card__sparkle">
+-            <CalendarDays size={26} />
+-          </div>
+-          <div className="next-visit-card__content">
+-            <span className="eyebrow eyebrow--light">Your care, on your schedule</span>
+-            <h2>Ready when you are</h2>
+-            <p>Reserve your next dental visit in a few thoughtful steps.</p>
+-          </div>
+-          <button className="button button--light" onClick={() => navigate("/appointments/book")}>
+-            Book a visit <ArrowRight size={17} />
+-          </button>
+-        </section>
+-      )}
+-
+-      <section className="glass-card patient-checkin-card">
+-        <div className="card-heading">
+-          <div>
+-            <span className="eyebrow">Clinic arrival</span>
+-            <h2>Check-In</h2>
+-            <p>
+-              At the clinic, tap your RFID card or scan the staff-generated QR.
+-            </p>
+-          </div>
+-        </div>
+-        <div className="patient-checkin-card__actions">
+-          <PatientQrCheckInScanner
+-            onCheckedIn={() => {
+-              loadDashboard();
+-              navigate("/queue");
+-            }}
+-          />
+-          <button className="button button--secondary" onClick={() => navigate("/queue")}>
+-            View queue status <ArrowRight size={16} />
+-          </button>
+-        </div>
+-      </section>
++      ) : null}
+ 
+       {dashboard.queue ? (
+         <PatientQueueTicket
+diff --git a/frontend/src/pages/dashboardCards.test.js b/frontend/src/pages/dashboardCards.test.js
+new file mode 100644
+index 0000000..7588cc6
+--- /dev/null
++++ b/frontend/src/pages/dashboardCards.test.js
+@@ -0,0 +1,40 @@
++import assert from "node:assert/strict";
++import fs from "node:fs";
++import path from "path";
++import test from "node:test";
++import { fileURLToPath } from "url";
++
++const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
++const dashboard = fs.readFileSync(path.join(root, "pages", "DashboardPage.jsx"), "utf8");
++const queuePage = fs.readFileSync(path.join(root, "pages", "QueuePage.jsx"), "utf8");
++const css = fs.readFileSync(path.join(root, "index.css"), "utf8");
++const premium = fs.readFileSync(path.join(root, "patientPortalPremium.css"), "utf8");
++const skeleton = fs.readFileSync(path.join(root, "components", "SkeletonScreen.jsx"), "utf8");
++
++test("Patient Dashboard no longer shows the book-a-visit banner or check-in card", () => {
++  assert.doesNotMatch(dashboard, /Ready when you are/);
++  assert.doesNotMatch(dashboard, /Your care, on your schedule/i);
++  assert.doesNotMatch(dashboard, /Book a visit/);
++  assert.doesNotMatch(dashboard, /patient-checkin-card/);
++  assert.doesNotMatch(dashboard, /PatientQrCheckInScanner/);
++  assert.doesNotMatch(dashboard, /Scan staff QR/);
++  assert.doesNotMatch(dashboard, /View queue status/);
++  assert.doesNotMatch(dashboard, /Clinic arrival/i);
++  assert.doesNotMatch(css, /patient-checkin-card/);
++  assert.doesNotMatch(premium, /patient-checkin-card/);
++  assert.doesNotMatch(skeleton, /patient-checkin-card/);
++});
++
++test("Patient Dashboard still shows next visit, queue ticket, and waiting time", () => {
++  assert.match(dashboard, /next-visit-card/);
++  assert.match(dashboard, /PatientQueueTicket/);
++  assert.match(dashboard, /DashboardLiveQueue/);
++  assert.match(dashboard, /compactQueueWaitCaption/);
++  assert.match(dashboard, /Book appointment/);
++  assert.match(dashboard, /Track live queue/);
++});
++
++test("Queue page still offers check-in QR scanning", () => {
++  assert.match(queuePage, /PatientQrCheckInScanner/);
++  assert.match(queuePage, /Check-In/);
++});
+diff --git a/frontend/src/patientPortalPremium.css b/frontend/src/patientPortalPremium.css
+index 4514feb..0fa8f55 100644
+--- a/frontend/src/patientPortalPremium.css
++++ b/frontend/src/patientPortalPremium.css
+@@ -219,7 +219,7 @@
+ .portal-shell .family-page,
+ .portal-shell .assistant-page {
+   display: grid;
+-  gap: 1.25rem;
++  gap: 1.2rem;
+ }
+ 
+ .portal-shell .dashboard-welcome p {
+@@ -241,34 +241,6 @@
+   box-shadow: 0 24px 40px rgba(69, 33, 100, 0.3);
+ }
+ 
+-.portal-shell .patient-checkin-card {
+-  margin-top: 0;
+-  padding: 1.25rem 1.3rem;
+-}
+-
+-.portal-shell .patient-checkin-card .card-heading {
+-  align-items: flex-start;
+-  gap: 0.65rem;
+-}
+-
+-.portal-shell .patient-checkin-card .card-heading h2 {
+-  font-size: 1.15rem;
+-}
+-
+-.portal-shell .patient-checkin-card .card-heading p {
+-  max-width: 40rem;
+-  margin-top: 0.28rem;
+-  color: var(--text-muted);
+-  font-size: 0.82rem;
+-  line-height: 1.5;
+-  font-weight: 500;
+-}
+-
+-.portal-shell .patient-checkin-card__actions {
+-  margin-top: 1rem;
+-  align-items: stretch;
+-}
+-
+ .portal-shell .metric-card {
+   transition: transform var(--portal-duration) ease, box-shadow var(--portal-duration) ease;
+ }
+-- 
+2.56.1.windows.1
+

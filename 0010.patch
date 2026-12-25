@@ -1,0 +1,182 @@
+From 7c40afae70fd9b662ca3063e469a782e0c3c21a4 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Mon, 21 Dec 2026 18:43:13 -0800
+Subject: [PATCH] Balance Patient Dashboard quick actions and notification
+ cards.
+
+---
+ frontend/src/index.css                    | 57 +++++++++++++++++++++--
+ frontend/src/pages/DashboardPage.jsx      | 10 ++--
+ frontend/src/pages/dashboardCards.test.js |  8 ++++
+ 3 files changed, 65 insertions(+), 10 deletions(-)
+
+diff --git a/frontend/src/index.css b/frontend/src/index.css
+index 4ec8152..3df3183 100644
+--- a/frontend/src/index.css
++++ b/frontend/src/index.css
+@@ -1752,11 +1752,18 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+ 
+ .dashboard-lower-grid {
+   display: grid;
+-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
++  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.18fr);
+   align-items: stretch;
+   gap: 0.9rem;
+ }
+ 
++.dashboard-lower-grid > .glass-card {
++  display: flex;
++  flex-direction: column;
++  min-width: 0;
++  height: 100%;
++}
++
+ .patient-queue-ticket {
+   box-sizing: border-box;
+   display: flex;
+@@ -2187,7 +2194,9 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+ 
+ .quick-actions {
+   display: grid;
+-  gap: 0.42rem;
++  flex: 1;
++  align-content: stretch;
++  gap: 0.55rem;
+   margin-top: 1rem;
+ }
+ 
+@@ -2197,7 +2206,8 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+   align-items: center;
+   gap: 0.7rem;
+   width: 100%;
+-  padding: 0.55rem;
++  min-height: 3.35rem;
++  padding: 0.7rem 0.65rem;
+   border: 1px solid transparent;
+   border-radius: 12px;
+   color: var(--text);
+@@ -2229,6 +2239,41 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
+ .quick-action small { color: var(--text-muted); font-size: 0.65rem; }
+ .quick-action > svg { color: var(--text-muted); }
+ 
++.dashboard-updates-card__meta {
++  margin: 0.35rem 0 0;
++  line-height: 1.45;
++}
++
++.dashboard-updates-card__list {
++  flex: 1;
++  margin-top: 0.65rem;
++}
++
++.dashboard-updates-card__row {
++  grid-template-columns: max-content minmax(0, 1fr);
++  align-items: flex-start;
++  gap: 0.75rem;
++  padding: 0.72rem 0.15rem;
++}
++
++.dashboard-updates-card__row strong,
++.dashboard-updates-card__row small {
++  overflow: visible;
++  white-space: normal;
++  text-overflow: unset;
++  overflow-wrap: anywhere;
++  line-height: 1.4;
++}
++
++.dashboard-updates-card__actions {
++  display: flex;
++  flex-wrap: wrap;
++  justify-content: flex-end;
++  gap: 0.5rem;
++  margin-top: auto;
++  padding-top: 0.95rem;
++}
++
+ .dashboard-footnote {
+   display: flex;
+   align-items: center;
+@@ -4986,11 +5031,13 @@ body:has(.fab-menu.is-open) .patient-assistant__panel {
+     white-space: normal;
+   }
+   .patient-qr-checkin { width: 100%; }
+-  .dashboard-page .staff-heading-actions {
++  .dashboard-page .staff-heading-actions,
++  .dashboard-updates-card__actions {
+     display: grid;
+     gap: .55rem;
+   }
+-  .dashboard-page .staff-heading-actions .button {
++  .dashboard-page .staff-heading-actions .button,
++  .dashboard-updates-card__actions .button {
+     width: 100%;
+     justify-content: center;
+   }
+diff --git a/frontend/src/pages/DashboardPage.jsx b/frontend/src/pages/DashboardPage.jsx
+index 2269960..f51699a 100644
+--- a/frontend/src/pages/DashboardPage.jsx
++++ b/frontend/src/pages/DashboardPage.jsx
+@@ -297,14 +297,14 @@ export function DashboardPage() {
+           </div>
+         </article>
+ 
+-        <article className="glass-card">
++        <article className="glass-card dashboard-updates-card">
+           <div className="card-heading">
+             <div>
+               <span className="eyebrow">Updates</span>
+               <h2>Notifications & SMS</h2>
+             </div>
+           </div>
+-          <p className="muted-copy">
++          <p className="muted-copy dashboard-updates-card__meta">
+             Unread notifications: <strong>{dashboard.unreadNotifications ?? 0}</strong>
+             {" · "}
+             SMS alerts:{" "}
+@@ -313,12 +313,12 @@ export function DashboardPage() {
+             </strong>
+           </p>
+           {(dashboard.recentNotifications || []).length ? (
+-            <div className="appointment-list">
++            <div className="appointment-list dashboard-updates-card__list">
+               {dashboard.recentNotifications.slice(0, 4).map((notification) => {
+                 const target = getPatientNotificationTarget(notification);
+                 return (
+                 <article
+-                  className={`appointment-row ${target?.path ? "is-clickable" : ""}`}
++                  className={`appointment-row dashboard-updates-card__row ${target?.path ? "is-clickable" : ""}`}
+                   key={notification.id}
+                   role={target?.path ? "button" : undefined}
+                   tabIndex={target?.path ? 0 : undefined}
+@@ -351,7 +351,7 @@ export function DashboardPage() {
+           ) : (
+             <p className="muted-copy">No notifications yet.</p>
+           )}
+-          <div className="staff-heading-actions" style={{ marginTop: "0.85rem" }}>
++          <div className="dashboard-updates-card__actions">
+             <button className="button button--secondary button--compact" onClick={() => navigate("/notifications")}>
+               Open notifications
+             </button>
+diff --git a/frontend/src/pages/dashboardCards.test.js b/frontend/src/pages/dashboardCards.test.js
+index 7588cc6..9d39d12 100644
+--- a/frontend/src/pages/dashboardCards.test.js
++++ b/frontend/src/pages/dashboardCards.test.js
+@@ -34,6 +34,14 @@ test("Patient Dashboard still shows next visit, queue ticket, and waiting time",
+   assert.match(dashboard, /Track live queue/);
+ });
+ 
++test("Patient Dashboard balances quick actions and notification updates", () => {
++  assert.match(dashboard, /dashboard-updates-card/);
++  assert.match(dashboard, /dashboard-updates-card__actions/);
++  assert.match(css, /\.dashboard-lower-grid \{[\s\S]*align-items: stretch;/);
++  assert.match(css, /\.dashboard-updates-card__row strong,[\s\S]*white-space: normal;/);
++  assert.doesNotMatch(dashboard, /staff-heading-actions/);
++});
++
+ test("Queue page still offers check-in QR scanning", () => {
+   assert.match(queuePage, /PatientQrCheckInScanner/);
+   assert.match(queuePage, /Check-In/);
+-- 
+2.56.1.windows.1
+

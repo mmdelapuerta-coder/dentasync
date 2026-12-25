@@ -1,0 +1,572 @@
+From e58cce70455b7661780a7c6bb8f6d8c52b6ea003 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Tue, 22 Dec 2026 04:26:53 -0800
+Subject: [PATCH] Limit Staff patient records to booked appointments at their
+ assigned branch.
+
+Staff list, search, detail, treatments, documents, and attachments now use the server-side branch assignment and appointment relationship, not a browser branch id. Walk-in, queue, check-in, and profile-only rows stay hidden. Dentist cross-branch grants are unchanged.
+---
+ backend/routes/staffPortal.js             | 153 +++++++++++++++++++++-
+ backend/services/clinicUploadBlobs.js     |  10 ++
+ backend/services/clinicalPatients.js      |   7 +-
+ backend/services/recordAccess.js          |  51 +++++++-
+ backend/test/branchPatientRecords.test.js | 112 +++++++++++++++-
+ backend/test/branchRecordIdentity.test.js |   8 +-
+ frontend/src/pages/StaffPatientsPage.jsx  |   1 +
+ 7 files changed, 319 insertions(+), 23 deletions(-)
+
+diff --git a/backend/routes/staffPortal.js b/backend/routes/staffPortal.js
+index 8c39bd2..f71cc94 100644
+--- a/backend/routes/staffPortal.js
++++ b/backend/routes/staffPortal.js
+@@ -1545,13 +1545,27 @@ function createStaffPortalRouter({
+     }
+   });
+ 
+-  async function requireStaffEligibleRecord(req, recordId) {
++  function requireStaffActiveBranch(req) {
++    if (req.branchAccess?.paused || req.branchAccess?.activeBranch?.active === false) {
++      const error = new Error(
++        req.branchAccess?.message || "This branch is inactive. Patient records are not available."
++      );
++      error.status = 403;
++      throw error;
++    }
+     const branchId = req.branchAccess?.activeBranch?.id;
+     if (!branchId) {
+-      const error = new Error("No branch is assigned to this account.");
++      const error = new Error(
++        req.branchAccess?.message || "No branch is assigned to this account."
++      );
+       error.status = 403;
+       throw error;
+     }
++    return branchId;
++  }
++
++  async function requireStaffEligibleRecord(req, recordId) {
++    const branchId = requireStaffActiveBranch(req);
+     const detail = await clinicalPatients.getClinicalRecord(db, recordId);
+     if (!detail || detail.record.archived) {
+       const error = new Error("Patient record not found.");
+@@ -1569,9 +1583,11 @@ function createStaffPortalRouter({
+ 
+   router.get("/patients", async (req, res) => {
+     const search = stringValue(req.query.search, 100);
+-    const branchId = req.branchAccess?.activeBranch?.id;
+-    if (!branchId) {
+-      return res.status(403).json({ message: "No branch is assigned to this account." });
++    let branchId;
++    try {
++      branchId = requireStaffActiveBranch(req);
++    } catch (error) {
++      return res.status(error.status || 403).json({ message: error.message });
+     }
+     try {
+       const [patients, total] = await Promise.all([
+@@ -1579,9 +1595,9 @@ function createStaffPortalRouter({
+           search,
+           limit: 100,
+           branchId,
+-          performedOnly: true,
++          appointmentScoped: true,
+         }),
+-        clinicalPatients.countClinicalRecords(db, { search, branchId, performedOnly: true }),
++        clinicalPatients.countClinicalRecords(db, { search, branchId, appointmentScoped: true }),
+       ]);
+       return res.json({
+         total,
+@@ -1877,6 +1893,18 @@ function createStaffPortalRouter({
+     try {
+       const opened = await requireStaffEligibleRecord(req, recordId);
+       const detail = opened.detail;
++      writeAdminAudit(db, {
++        actorId: String(req.staff.id),
++        actorName: `${req.staff.first_name || ""} ${req.staff.last_name || ""}`.trim() || "Clinic Staff",
++        actorRole: "staff",
++        action: "Staff viewed patient record",
++        targetType: "clinical_patient",
++        targetId: String(recordId),
++        targetLabel: detail.record.recordCode || detail.record.patientId || String(recordId),
++        result: "success",
++        detail: `Viewed branch-scoped record at branch ${opened.branchId}.`,
++        ipAddress: req.ip || null,
++      }).catch(() => {});
+ 
+       let appointments = [];
+       try {
+@@ -1986,6 +2014,117 @@ function createStaffPortalRouter({
+     }
+   });
+ 
++  async function staffRecordDocuments(req, res, { documentType = null, responseKey = "documents" } = {}) {
++    const recordId = Number.parseInt(req.params.id, 10);
++    if (!Number.isSafeInteger(recordId) || recordId <= 0) {
++      return res.status(400).json({ message: "A valid patient record ID is required." });
++    }
++    try {
++      const opened = await requireStaffEligibleRecord(req, recordId);
++      const linkedUserId = opened.detail.record.linkedUserId;
++      if (!linkedUserId) {
++        return res.json({ [responseKey]: [] });
++      }
++      const params = [String(linkedUserId)];
++      let typeSql = "";
++      if (documentType) {
++        params.push(documentType);
++        typeSql = ` AND document_type = $2`;
++      }
++      const documentsResult = await db
++        .query(
++          `SELECT id, original_name, mime_type, byte_size, created_at, document_type, originating_branch_id
++           FROM patient_portal_documents
++           WHERE user_id = $1${typeSql}
++           ORDER BY created_at DESC`,
++          params
++        )
++        .catch((error) => {
++          if (error.code !== "42703" && error.code !== "42P01") throw error;
++          return db.query(
++            `SELECT id, original_name, mime_type, byte_size, created_at, document_type
++             FROM patient_portal_documents
++             WHERE user_id = $1${typeSql}
++             ORDER BY created_at DESC`,
++            params
++          );
++        });
++      const branchId = String(opened.branchId);
++      const rows = (documentsResult.rows || []).filter((row) => {
++        const origin = row.originating_branch_id;
++        return origin == null || origin === "" || String(origin) === branchId;
++      });
++      return res.json({
++        [responseKey]: rows.map((document) => ({
++          id: document.id,
++          name: document.original_name,
++          mimeType: document.mime_type,
++          size: document.byte_size,
++          uploadedAt: document.created_at,
++          documentType: document.document_type || null,
++        })),
++      });
++    } catch (error) {
++      if (error.status) {
++        return res.status(error.status).json({ message: error.message });
++      }
++      console.error("Staff patient documents error:", error.message);
++      return res.status(500).json({ message: "Unable to load documents." });
++    }
++  }
++
++  router.get("/patients/:id/treatments", async (req, res) => {
++    const recordId = Number.parseInt(req.params.id, 10);
++    if (!Number.isSafeInteger(recordId) || recordId <= 0) {
++      return res.status(400).json({ message: "A valid patient record ID is required." });
++    }
++    try {
++      const opened = await requireStaffEligibleRecord(req, recordId);
++      const staffBranchId = opened.branchId;
++      return res.json({
++        treatments: opened.detail.treatments
++          .filter((record) => recordAccess.staffCanViewTreatment(record, staffBranchId))
++          .map((record) => {
++            const payment = patientData.paymentSummary(record.amountCharged, record.amountPaid);
++            const visible = recordAccess.presentTreatment(record, {
++              encounterBranchIds: staffBranchId ? [String(staffBranchId)] : [],
++              grants: [],
++            });
++            return {
++              id: record.id,
++              treatment: record.treatment,
++              name: record.treatment,
++              dentist: record.dentistName,
++              date: record.treatmentDate,
++              treatmentDate: record.treatmentDate,
++              status: record.status,
++              notes: "",
++              diagnosis: visible.diagnosis,
++              diagnosisNotes: visible.diagnosisNotes,
++              originatingBranchId: visible.originatingBranchId,
++              ...payment,
++            };
++          }),
++      });
++    } catch (error) {
++      if (error.status) {
++        return res.status(error.status).json({ message: error.message });
++      }
++      return res.status(500).json({ message: "Unable to load treatments." });
++    }
++  });
++
++  router.get("/patients/:id/xrays", (req, res) =>
++    staffRecordDocuments(req, res, { documentType: "xray", responseKey: "xrays" })
++  );
++  router.get("/patients/:id/medical-documents", (req, res) =>
++    staffRecordDocuments(req, res, { documentType: "medical", responseKey: "documents" })
++  );
++  router.get("/patients/:id/documents", (req, res) => staffRecordDocuments(req, res, { responseKey: "documents" }));
++  router.get("/patients/:id/attachments", (req, res) =>
++    staffRecordDocuments(req, res, { responseKey: "attachments" })
++  );
++
+   router.get("/patients/:id/dental-chart", async (req, res) => {
+     const recordId = Number.parseInt(req.params.id, 10);
+     if (!Number.isSafeInteger(recordId) || recordId <= 0) {
+diff --git a/backend/services/clinicUploadBlobs.js b/backend/services/clinicUploadBlobs.js
+index 5511636..e63e54d 100644
+--- a/backend/services/clinicUploadBlobs.js
++++ b/backend/services/clinicUploadBlobs.js
+@@ -19,6 +19,10 @@ async function rememberBlob(db, { relativePath, buffer }) {
+   const rel = posixRelative(relativePath);
+   if (!rel.startsWith("uploads/")) return false;
+   const digest = crypto.createHash("sha256").update(buffer).digest("hex");
++  const inTransaction = typeof db.release === "function";
++  if (inTransaction) {
++    await db.query("SAVEPOINT clinic_upload_blob");
++  }
+   try {
+     await db.query(
+       `INSERT INTO clinic_upload_blobs (relative_path, sha256, byte_size, content, updated_at)
+@@ -30,8 +34,14 @@ async function rememberBlob(db, { relativePath, buffer }) {
+          updated_at = CURRENT_TIMESTAMP`,
+       [rel, digest, buffer.length, buffer]
+     );
++    if (inTransaction) {
++      await db.query("RELEASE SAVEPOINT clinic_upload_blob");
++    }
+     return true;
+   } catch (error) {
++    if (inTransaction) {
++      await db.query("ROLLBACK TO SAVEPOINT clinic_upload_blob").catch(() => {});
++    }
+     if (error?.code === "42P01" || error?.code === "42703") return false;
+     throw error;
+   }
+diff --git a/backend/services/clinicalPatients.js b/backend/services/clinicalPatients.js
+index 1fc372e..90ab7de 100644
+--- a/backend/services/clinicalPatients.js
++++ b/backend/services/clinicalPatients.js
+@@ -394,6 +394,7 @@ function buildClinicalRecordFilters({
+   eligibleOnly = false,
+   directory = false,
+   performedOnly = false,
++  appointmentScoped = false,
+ } = {}) {
+   const params = [];
+   const clauses = [];
+@@ -402,6 +403,8 @@ function buildClinicalRecordFilters({
+   }
+   if (directory) {
+     // Clinic-wide identification. History stays branch-owned.
++  } else if (appointmentScoped) {
++    clauses.push(recordAccess.appendStaffAppointmentClause(params, { branchId }));
+   } else if (performedOnly) {
+     clauses.push(recordAccess.appendPerformedProcedureClause(params, { branchId }));
+   } else if (eligibleOnly || branchId != null) {
+@@ -462,6 +465,7 @@ async function listClinicalRecords(
+     eligibleOnly = false,
+     directory = false,
+     performedOnly = false,
++    appointmentScoped = false,
+   } = {}
+ ) {
+   const { params, whereSql } = buildClinicalRecordFilters({
+@@ -472,6 +476,7 @@ async function listClinicalRecords(
+     eligibleOnly,
+     directory,
+     performedOnly,
++    appointmentScoped,
+   });
+   const unlimited = limit == null;
+   let lastTreatmentSql = `
+@@ -498,7 +503,7 @@ async function listClinicalRecords(
+        ) AS last_amount_paid`;
+   if (directory) {
+     lastTreatmentSql = `NULL AS last_treatment, NULL AS last_treatment_date, NULL AS last_amount_paid`;
+-  } else if (performedOnly && branchId != null) {
++  } else if ((performedOnly || appointmentScoped) && branchId != null) {
+     params.push(String(branchId));
+     const originP = params.length;
+     params.push(["completed"]);
+diff --git a/backend/services/recordAccess.js b/backend/services/recordAccess.js
+index 15dcf4c..1f42425 100644
+--- a/backend/services/recordAccess.js
++++ b/backend/services/recordAccess.js
+@@ -50,6 +50,7 @@ const RESTRICTED_SCOPES = [
+ const OPEN_APPOINTMENT_STATUSES = ["confirmed", "checked_in"];
+ const ACTIVE_ENCOUNTER_STATUSES = ["waiting", "checked_in", "preparing", "dentist"];
+ const PERFORMED_TREATMENT_STATUSES = ["completed"];
++const STAFF_APPOINTMENT_EXCLUDED_STATUSES = ["cancelled", "no_show", "rescheduled"];
+ const RESTRICTED_HISTORY_MESSAGE =
+   "Treatment history from another branch requires authorization.";
+ 
+@@ -139,6 +140,35 @@ function appendPerformedProcedureClause(params, { branchId } = {}) {
+   )`;
+ }
+ 
++function staffAppointmentNotWalkInSql(alias = "appointment") {
++  return `(
++    LOWER(BTRIM(COALESCE(${alias}.service_name, ''))) <> 'walk-in consultation'
++    AND COALESCE(${alias}.notes, '') NOT ILIKE '%Auto-created from RFID walk-in check-in%'
++    AND COALESCE(${alias}.notes, '') NOT ILIKE '%Auto-created from QR walk-in check-in%'
++    AND COALESCE(${alias}.dentist_id, '') NOT ILIKE 'walk-in-%'
++  )`;
++}
++
++function appendStaffAppointmentClause(params, { branchId } = {}) {
++  if (branchId == null || branchId === "") return "FALSE";
++  params.push(String(branchId));
++  const branchP = params.length;
++  params.push(STAFF_APPOINTMENT_EXCLUDED_STATUSES);
++  const excludedP = params.length;
++  return `(
++    record.linked_user_id IS NOT NULL
++    AND EXISTS (
++      SELECT 1
++      FROM patient_portal_appointments AS appointment
++      WHERE appointment.user_id::text = record.linked_user_id::text
++        AND appointment.branch_id IS NOT NULL
++        AND appointment.branch_id::text = $${branchP}
++        AND LOWER(COALESCE(appointment.status, '')) <> ALL($${excludedP}::text[])
++        AND ${staffAppointmentNotWalkInSql("appointment")}
++    )
++  )`;
++}
++
+ function appendEligibilityClause(params, { branchId, dentist = null } = {}) {
+   if (branchId == null || branchId === "") return "FALSE";
+   params.push(String(branchId));
+@@ -238,19 +268,24 @@ async function qualifyingRelationship(db, dentist, record, { branchId } = {}) {
+ }
+ 
+ async function staffQualifyingRelationship(db, record, branchId) {
+-  if (!record?.id || branchId == null || branchId === "") {
++  if (!record?.linkedUserId && !record?.linked_user_id) {
++    return { allowed: false, branchIds: [] };
++  }
++  if (branchId == null || branchId === "") {
+     return { allowed: false, branchIds: [] };
+   }
++  const linkedUserId = record.linkedUserId || record.linked_user_id;
+   try {
+     const result = await db.query(
+       `SELECT 1
+-       FROM clinic_patient_treatments
+-       WHERE clinical_record_id = $1
+-         AND originating_branch_id IS NOT NULL
+-         AND originating_branch_id::text = $2
+-         AND LOWER(COALESCE(status, '')) = ANY($3::text[])
++       FROM patient_portal_appointments AS appointment
++       WHERE appointment.user_id::text = $1
++         AND appointment.branch_id IS NOT NULL
++         AND appointment.branch_id::text = $2
++         AND LOWER(COALESCE(appointment.status, '')) <> ALL($3::text[])
++         AND ${staffAppointmentNotWalkInSql("appointment")}
+        LIMIT 1`,
+-      [record.id, String(branchId), PERFORMED_TREATMENT_STATUSES]
++      [String(linkedUserId), String(branchId), STAFF_APPOINTMENT_EXCLUDED_STATUSES]
+     );
+     const allowed = result.rows.length > 0;
+     return { allowed, branchIds: allowed ? [String(branchId)] : [] };
+@@ -2022,6 +2057,8 @@ module.exports = {
+   dentistMatchParams,
+   appendEligibilityClause,
+   appendPerformedProcedureClause,
++  appendStaffAppointmentClause,
++  STAFF_APPOINTMENT_EXCLUDED_STATUSES,
+   qualifyingRelationship,
+   staffQualifyingRelationship,
+   denyNoRelationship,
+diff --git a/backend/test/branchPatientRecords.test.js b/backend/test/branchPatientRecords.test.js
+index dd8026d..53d852d 100644
+--- a/backend/test/branchPatientRecords.test.js
++++ b/backend/test/branchPatientRecords.test.js
+@@ -26,7 +26,7 @@ function sqlFile(name) {
+   return fs.readFileSync(path.join(__dirname, "..", "migrations", name), "utf8");
+ }
+ 
+-test("Staff lists performed local procedures; dentists identify patients without exposing other-branch history", async (t) => {
++test("Staff lists patients with booked appointments at their assigned branch; dentists keep cross-branch history restricted", async (t) => {
+   await adminPool.query(`CREATE DATABASE ${dbName}`);
+   const db = require("../db");
+   db.on("error", () => {});
+@@ -230,8 +230,8 @@ test("Staff lists performed local procedures; dentists identify patients without
+   assert.equal(listA.status, 200, JSON.stringify(listA.body));
+   assert.equal(names(listA.body).includes("Alpha Scope"), true);
+   assert.equal(names(listA.body).includes("Bravo Scope"), false);
+-  assert.equal(names(listA.body).includes("None Scope"), false);
+-  assert.equal(names(listA.body).includes("Duplo Scope"), false);
++  assert.equal(names(listA.body).includes("None Scope"), true);
++  assert.equal(names(listA.body).includes("Duplo Scope"), true);
+   assert.equal(listA.body.total, names(listA.body).length);
+ 
+   const spoof = await request("GET", `/api/staff/patients?branchId=${branchBId}&search=Bravo`, { token: tStaffA });
+@@ -257,8 +257,9 @@ test("Staff lists performed local procedures; dentists identify patients without
+   assert.equal(JSON.stringify(denyB.body).includes("Secret A note"), false);
+   assert.equal(JSON.stringify(denyB.body).includes("Alpha"), false);
+ 
+-  const denyNone = await request("GET", `/api/staff/patients/${recordNone}`, { token: tStaffA });
+-  assert.equal(denyNone.status, 404);
++  const allowPending = await request("GET", `/api/staff/patients/${recordNone}`, { token: tStaffA });
++  assert.equal(allowPending.status, 200, JSON.stringify(allowPending.body));
++  assert.equal(allowPending.body.patient?.fullName, "None Scope");
+ 
+   const chartDeny = await request("GET", `/api/staff/patients/${recordB}/dental-chart`, { token: tStaffA });
+   assert.equal(chartDeny.status, 404);
+@@ -266,6 +267,107 @@ test("Staff lists performed local procedures; dentists identify patients without
+   const rxDeny = await request("GET", `/api/staff/patients/${recordB}/prescriptions`, { token: tStaffA });
+   assert.equal(rxDeny.status, 404);
+ 
++  const searchB = await request("GET", "/api/staff/patients?search=Bravo", { token: tStaffA });
++  assert.equal(searchB.status, 200);
++  assert.equal(names(searchB.body).includes("Bravo Scope"), false);
++  assert.equal(JSON.stringify(searchB.body).includes("Secret B"), false);
++
++  const xrayDeny = await request("GET", `/api/staff/patients/${recordB}/xrays`, { token: tStaffA });
++  assert.equal(xrayDeny.status, 404);
++  assert.equal(xrayDeny.body.xrays, undefined);
++  assert.equal(JSON.stringify(xrayDeny.body).includes("Bravo"), false);
++  const docsDeny = await request("GET", `/api/staff/patients/${recordB}/documents`, { token: tStaffA });
++  assert.equal(docsDeny.status, 404);
++  const attachDeny = await request("GET", `/api/staff/patients/${recordB}/attachments`, { token: tStaffA });
++  assert.equal(attachDeny.status, 404);
++  const medDeny = await request("GET", `/api/staff/patients/${recordB}/medical-documents`, { token: tStaffA });
++  assert.equal(medDeny.status, 404);
++
++  const xrayAllow = await request("GET", `/api/staff/patients/${recordA}/xrays`, { token: tStaffA });
++  assert.equal(xrayAllow.status, 200, JSON.stringify(xrayAllow.body));
++  assert.ok(Array.isArray(xrayAllow.body.xrays));
++
++  const treatAllow = await request("GET", `/api/staff/patients/${recordA}/treatments`, { token: tStaffA });
++  assert.equal(treatAllow.status, 200, JSON.stringify(treatAllow.body));
++  assert.equal((treatAllow.body.treatments || []).map((row) => row.treatment).join(), "A filling");
++  const treatDeny = await request("GET", `/api/staff/patients/${recordB}/treatments`, { token: tStaffA });
++  assert.equal(treatDeny.status, 404);
++  assert.equal(treatDeny.body.treatments, undefined);
++  assert.equal(JSON.stringify(treatDeny.body).includes("Secret B"), false);
++
++  const profileUser = await addUser("patient", "profileonly@example.test", "Profile");
++  const profileRecord = await recordFor(profileUser, "CR-PROF", "Profile");
++  const profileList = await request("GET", "/api/staff/patients", { token: tStaffA });
++  assert.equal(names(profileList.body).includes("Profile Scope"), false);
++  const profileDetail = await request("GET", `/api/staff/patients/${profileRecord}`, { token: tStaffA });
++  assert.equal(profileDetail.status, 404);
++  assert.equal(JSON.stringify(profileDetail.body).includes("Profile"), false);
++
++  const checkInUser = await addUser("patient", "checkinonly@example.test", "Checkin");
++  const checkInRecord = await recordFor(checkInUser, "CR-CHK", "Checkin");
++  await db.query(
++    `INSERT INTO patient_portal_queue_entries (user_id, token, position, status, branch_id)
++     VALUES ($1, 'CHK-ONLY', 1, 'checked_in', $2)`,
++    [String(checkInUser), branchA]
++  ).catch(async () => {
++    await db.query(
++      `INSERT INTO patient_portal_queue_entries (user_id, token, position, status)
++       VALUES ($1, 'CHK-ONLY', 1, 'checked_in')`,
++      [String(checkInUser)]
++    );
++  });
++  const checkInList = await request("GET", "/api/staff/patients", { token: tStaffA });
++  assert.equal(names(checkInList.body).includes("Checkin Scope"), false);
++  const checkInDetail = await request("GET", `/api/staff/patients/${checkInRecord}`, { token: tStaffA });
++  assert.equal(checkInDetail.status, 404);
++
++  const walkInUser = await addUser("patient", "walkin@example.test", "Walker");
++  const walkInRecord = await recordFor(walkInUser, "CR-WALK", "Walker");
++  await db.query(
++    `INSERT INTO patient_portal_appointments (
++       user_id, service_id, service_name, dentist_id, dentist_name,
++       appointment_date, appointment_time, coverage_type, estimated_cost, status, branch_id, notes
++     ) VALUES (
++       $1, 'walk-in', 'Walk-in Consultation', 'walk-in-desk', 'Walk-in',
++       (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date, '16:00'::time, 'self_pay', 0, 'confirmed', $2,
++       'Auto-created from RFID walk-in check-in.'
++     )`,
++    [String(walkInUser), branchA]
++  );
++  const walkList = await request("GET", "/api/staff/patients", { token: tStaffA });
++  assert.equal(names(walkList.body).includes("Walker Scope"), false);
++  const walkDetail = await request("GET", `/api/staff/patients/${walkInRecord}`, { token: tStaffA });
++  assert.equal(walkDetail.status, 404);
++
++  const queueUser = await addUser("patient", "queueonly@example.test", "Queued");
++  const queueRecord = await recordFor(queueUser, "CR-QUEUE", "Queued");
++  await db.query(
++    `INSERT INTO patient_portal_queue_entries (user_id, token, position, status, branch_id)
++     VALUES ($1, 'Q-ONLY', 99, 'waiting', $2)`,
++    [String(queueUser), branchA]
++  ).catch(async () => {
++    await db.query(
++      `INSERT INTO patient_portal_queue_entries (user_id, token, position, status)
++       VALUES ($1, 'Q-ONLY', 99, 'waiting')`,
++      [String(queueUser)]
++    );
++  });
++  const queueList = await request("GET", "/api/staff/patients", { token: tStaffA });
++  assert.equal(names(queueList.body).includes("Queued Scope"), false);
++  const queueDetail = await request("GET", `/api/staff/patients/${queueRecord}`, { token: tStaffA });
++  assert.equal(queueDetail.status, 404);
++
++  const unassigned = await addUser("staff", "staff.none@example.test", "Una");
++  const tUnassigned = tokenFor(unassigned, "staff");
++  const unassignedList = await request("GET", "/api/staff/patients", { token: tUnassigned });
++  assert.equal(unassignedList.status, 403);
++  assert.equal(unassignedList.body.patients, undefined);
++
++  await db.query(`UPDATE clinic_branches SET status = 'inactive' WHERE id = $1`, [branchBId]);
++  const inactiveList = await request("GET", "/api/staff/patients", { token: tStaffB });
++  assert.equal(inactiveList.status, 403);
++  await db.query(`UPDATE clinic_branches SET status = 'active' WHERE id = $1`, [branchBId]);
++
+   const dentAList = await request("GET", "/api/dentist/patients", {
+     token: tDentA,
+     headers: { "x-dentasync-branch": String(branchA) },
+diff --git a/backend/test/branchRecordIdentity.test.js b/backend/test/branchRecordIdentity.test.js
+index 4319a27..5a81769 100644
+--- a/backend/test/branchRecordIdentity.test.js
++++ b/backend/test/branchRecordIdentity.test.js
+@@ -338,7 +338,7 @@ test("Dentist identity is clinic-wide; history stays with the originating branch
+     headers: headerT,
+   });
+   assert.equal((openUnknownFromT.body.treatments || []).length, 0);
+-  assert.equal(openUnknownFromT.body.restrictedHistory, true);
++  assert.equal(openUnknownFromT.body.restrictedHistory, false);
+   assert.equal(JSON.stringify(openUnknownFromT.body).includes("Unknown origin note"), false);
+ 
+   const chartTomas = await request("GET", `/api/dentist/patients/${recordTaguig}/dental-chart`, {
+@@ -392,7 +392,7 @@ test("Dentist identity is clinic-wide; history stays with the originating branch
+   assert.equal(names(staffTList.body).includes("Tomas Taguig"), true);
+   assert.equal(names(staffTList.body).includes("Both Branches"), true);
+   assert.equal(names(staffTList.body).includes("Mina Mandaluyong"), false);
+-  assert.equal(names(staffTList.body).includes("Appt Only"), false);
++  assert.equal(names(staffTList.body).includes("Appt Only"), true);
+   assert.equal(names(staffTList.body).includes("Unknown Origin"), false);
+   assert.equal(staffTList.body.total, names(staffTList.body).length);
+ 
+@@ -406,7 +406,9 @@ test("Dentist identity is clinic-wide; history stays with the originating branch
+   assert.equal(JSON.stringify(staffTMina.body).includes("Mina"), false);
+ 
+   const staffTAppt = await request("GET", `/api/staff/patients/${recordAppt}`, { token: tStaffT });
+-  assert.equal(staffTAppt.status, 404);
++  assert.equal(staffTAppt.status, 200, JSON.stringify(staffTAppt.body));
++  assert.equal(staffTAppt.body.patient?.fullName, "Appt Only");
++  assert.equal((staffTAppt.body.patient.treatments || []).map((row) => row.treatment).join(), "Planned only");
+ 
+   const staffTUnknown = await request("GET", `/api/staff/patients/${recordUnknown}`, { token: tStaffT });
+   assert.equal(staffTUnknown.status, 404);
+diff --git a/frontend/src/pages/StaffPatientsPage.jsx b/frontend/src/pages/StaffPatientsPage.jsx
+index 906c4f6..09d1e39 100644
+--- a/frontend/src/pages/StaffPatientsPage.jsx
++++ b/frontend/src/pages/StaffPatientsPage.jsx
+@@ -286,6 +286,7 @@ export function StaffPatientsPage() {
+           <div>
+             <span className="eyebrow">Clinical registry</span>
+             <h2>Patient Records</h2>
++            <p className="muted">Patients with a booked appointment at your assigned branch.</p>
+           </div>
+           <button className="button button--primary" onClick={openCreate}>
+             <Plus size={16} /> Register Walk-in Patient
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,449 @@
+From 2cf82371e4cc65b04098ee5bb990a1bb2054f1d4 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Mon, 21 Dec 2026 10:29:40 -0800
+Subject: [PATCH] Download .dsb as a Windows-openable ZIP with README.
+
+---
+ backend/docs/backup-recovery.md        |   2 +
+ backend/routes/adminBackup.js          |  11 +-
+ backend/services/backupReadableZip.js  | 182 +++++++++++++++++++++++++
+ backend/services/backupRecovery.js     |  22 +++
+ backend/test/backupReadableZip.test.js | 100 ++++++++++++++
+ frontend/src/pages/AdminBackupPage.jsx |  14 +-
+ 6 files changed, 325 insertions(+), 6 deletions(-)
+ create mode 100644 backend/services/backupReadableZip.js
+ create mode 100644 backend/test/backupReadableZip.test.js
+
+diff --git a/backend/docs/backup-recovery.md b/backend/docs/backup-recovery.md
+index 5dee828..61049b9 100644
+--- a/backend/docs/backup-recovery.md
++++ b/backend/docs/backup-recovery.md
+@@ -17,6 +17,8 @@ Older .dsb archives that stored table JSON without packed file bytes remain rest
+ 
+ If the API host is missing referenced X-rays or PDFs (common on Render’s ephemeral disk), **Create .dsb** still stores the database and marks coverage **incomplete**. That archive is not a full file recovery. Production restore of an incomplete archive stays blocked. Isolated restore can still drill table data.
+ 
++Downloading a `.dsb` from Admin saves a **ZIP** (`README.txt`, `MANIFEST.json`, `archive.dsb.gz`). Windows Explorer can open the ZIP. Restore still uses Backup & Recovery; do not open `archive.dsb.gz` in Word or Photos. Older gzip-only `.dsb` files remain restorable.
++
+ ## Independent storage
+ 
+ Recovery copies must live outside the application database and outside a temporary Render filesystem.
+diff --git a/backend/routes/adminBackup.js b/backend/routes/adminBackup.js
+index bc4fb32..0f8acfc 100644
+--- a/backend/routes/adminBackup.js
++++ b/backend/routes/adminBackup.js
+@@ -42,11 +42,11 @@ function attachAdminBackupRoutes(router, { db }) {
+     limits: { fileSize: MAX_BACKUP_BYTES, files: 1 },
+     fileFilter(_req, file, cb) {
+       const name = String(file.originalname || "").toLowerCase();
+-      if (name.endsWith(".dsb") || name.endsWith(".json.gz") || name.endsWith(".gz")) {
++      if (name.endsWith(".dsb") || name.endsWith(".zip") || name.endsWith(".json.gz") || name.endsWith(".gz")) {
+         cb(null, true);
+         return;
+       }
+-      cb(new Error("Upload a .dsb DentaSync backup file."));
++      cb(new Error("Upload a .dsb or .zip DentaSync backup file."));
+     },
+   });
+ 
+@@ -181,6 +181,7 @@ function attachAdminBackupRoutes(router, { db }) {
+         return res.status(400).json({ message: "Only a completed backup can be downloaded." });
+       }
+       const payload = await backups.loadArchiveBuffer(row);
++      const download = backups.prepareDownload(row, payload);
+       await audit(db, req, {
+         action: "download_backup",
+         targetType: "backup",
+@@ -189,14 +190,14 @@ function attachAdminBackupRoutes(router, { db }) {
+         result: "success",
+         detail: "Administrator downloaded a backup archive.",
+       });
+-      res.setHeader("Content-Type", "application/octet-stream");
++      res.setHeader("Content-Type", download.contentType);
+       res.setHeader("X-Content-Type-Options", "nosniff");
+       res.setHeader(
+         "Content-Disposition",
+-        `attachment; filename="${String(row.file_name || "dentasync-backup.dsb").replace(/"/g, "")}"`
++        `attachment; filename="${String(download.fileName).replace(/"/g, "")}"`
+       );
+       res.setHeader("Cache-Control", "no-store");
+-      return res.send(payload);
++      return res.send(download.buffer);
+     } catch (error) {
+       return sendServiceError(res, error, "Unable to download backup.");
+     }
+diff --git a/backend/services/backupReadableZip.js b/backend/services/backupReadableZip.js
+new file mode 100644
+index 0000000..597805a
+--- /dev/null
++++ b/backend/services/backupReadableZip.js
+@@ -0,0 +1,182 @@
++"use strict";
++
++const ZIP_LOCAL = 0x04034b50;
++const ZIP_CENTRAL = 0x02014b50;
++const ZIP_END = 0x06054b50;
++
++function crc32(buffer) {
++  let crc = ~0;
++  for (let i = 0; i < buffer.length; i += 1) {
++    crc ^= buffer[i];
++    for (let bit = 0; bit < 8; bit += 1) {
++      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
++    }
++  }
++  return ~crc >>> 0;
++}
++
++function u16(value) {
++  const buf = Buffer.alloc(2);
++  buf.writeUInt16LE(value >>> 0, 0);
++  return buf;
++}
++
++function u32(value) {
++  const buf = Buffer.alloc(4);
++  buf.writeUInt32LE(value >>> 0, 0);
++  return buf;
++}
++
++function looksLikeZip(buffer) {
++  return Buffer.isBuffer(buffer) && buffer.length >= 4 && buffer.readUInt32LE(0) === ZIP_LOCAL;
++}
++
++function looksLikeGzip(buffer) {
++  return Buffer.isBuffer(buffer) && buffer.length >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b;
++}
++
++function packZipStore(files) {
++  const locals = [];
++  const centrals = [];
++  let offset = 0;
++  for (const file of files) {
++    const name = Buffer.from(String(file.name), "utf8");
++    const data = Buffer.isBuffer(file.data) ? file.data : Buffer.from(String(file.data || ""), "utf8");
++    const crc = crc32(data);
++    const local = Buffer.concat([
++      u32(ZIP_LOCAL),
++      u16(20),
++      u16(0x0800),
++      u16(0),
++      u16(0),
++      u16(0),
++      u32(crc),
++      u32(data.length),
++      u32(data.length),
++      u16(name.length),
++      u16(0),
++      name,
++      data,
++    ]);
++    const central = Buffer.concat([
++      u32(ZIP_CENTRAL),
++      u16(20),
++      u16(20),
++      u16(0x0800),
++      u16(0),
++      u16(0),
++      u16(0),
++      u32(crc),
++      u32(data.length),
++      u32(data.length),
++      u16(name.length),
++      u16(0),
++      u16(0),
++      u16(0),
++      u16(0),
++      u32(0),
++      u32(offset),
++      name,
++    ]);
++    locals.push(local);
++    centrals.push(central);
++    offset += local.length;
++  }
++  const localBlob = Buffer.concat(locals);
++  const centralBlob = Buffer.concat(centrals);
++  const end = Buffer.concat([
++    u32(ZIP_END),
++    u16(0),
++    u16(0),
++    u16(files.length),
++    u16(files.length),
++    u32(centralBlob.length),
++    u32(localBlob.length),
++    u16(0),
++  ]);
++  return Buffer.concat([localBlob, centralBlob, end]);
++}
++
++function unpackZipStore(buffer) {
++  const files = {};
++  let offset = 0;
++  while (offset + 30 <= buffer.length && buffer.readUInt32LE(offset) === ZIP_LOCAL) {
++    const nameLen = buffer.readUInt16LE(offset + 26);
++    const extraLen = buffer.readUInt16LE(offset + 28);
++    const size = buffer.readUInt32LE(offset + 18);
++    const name = buffer.subarray(offset + 30, offset + 30 + nameLen).toString("utf8");
++    const start = offset + 30 + nameLen + extraLen;
++    files[name] = Buffer.from(buffer.subarray(start, start + size));
++    offset = start + size;
++  }
++  return files;
++}
++
++function packReadableBackupZip(archiveBuffer, summary = {}) {
++  const inner = Buffer.isBuffer(archiveBuffer) ? archiveBuffer : Buffer.from(archiveBuffer || []);
++  const coverage = summary.fileCoverage || {};
++  const omitted = Array.isArray(summary.fileManifest)
++    ? summary.fileManifest.filter((item) => item?.reason).map((item) => item.relativePath || item.storedName).filter(Boolean)
++    : [];
++  const readme = [
++    "DentaSync clinic backup",
++    "",
++    "This ZIP is for inspection in Windows Explorer.",
++    "Restore only from Admin → Backup & Recovery. Do not open archive.dsb.gz in Word, Photos, or a browser.",
++    "",
++    `Format: ${summary.formatLabel || ".dsb"}`,
++    `Tables: ${summary.tableCount || 0}`,
++    `Coverage: ${coverage.status || "unknown"}`,
++    coverage.label ? `Note: ${coverage.label}` : "",
++    omitted.length ? `Missing packed files: ${omitted.length}` : "Packed files: present or none referenced.",
++    "",
++    "archive.dsb.gz is the DentaSync restore payload (gzip JSON). MANIFEST.json has counts only.",
++  ]
++    .filter((line) => line !== "")
++    .join("\r\n");
++  const manifest = Buffer.from(
++    JSON.stringify(
++      {
++        magic: "DENTASYNC_BACKUP",
++        formatLabel: summary.formatLabel || ".dsb",
++        tableCount: summary.tableCount || 0,
++        rowCount: summary.rowCount || 0,
++        coverage: coverage.status || null,
++        coverageLabel: coverage.label || null,
++        omittedCount: omitted.length,
++        omittedPaths: omitted.slice(0, 50),
++      },
++      null,
++      2
++    ),
++    "utf8"
++  );
++  return packZipStore([
++    { name: "README.txt", data: Buffer.from(readme, "utf8") },
++    { name: "MANIFEST.json", data: manifest },
++    { name: "archive.dsb.gz", data: inner },
++  ]);
++}
++
++function unpackReadableBackupZip(buffer) {
++  const files = unpackZipStore(buffer);
++  return files["archive.dsb.gz"] || files["archive.json.gz"] || null;
++}
++
++function innerArchiveBuffer(buffer) {
++  if (!buffer) return buffer;
++  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
++  if (looksLikeZip(buf)) return unpackReadableBackupZip(buf) || buf;
++  return buf;
++}
++
++module.exports = {
++  crc32,
++  looksLikeZip,
++  looksLikeGzip,
++  packZipStore,
++  unpackZipStore,
++  packReadableBackupZip,
++  unpackReadableBackupZip,
++  innerArchiveBuffer,
++};
+diff --git a/backend/services/backupRecovery.js b/backend/services/backupRecovery.js
+index 5648a74..f15b2f2 100644
+--- a/backend/services/backupRecovery.js
++++ b/backend/services/backupRecovery.js
+@@ -26,6 +26,7 @@ const {
+   journalFromStaged,
+   stagedFromJournal,
+ } = require("./backupRestorePaths");
++const { innerArchiveBuffer, packReadableBackupZip, looksLikeZip } = require("./backupReadableZip");
+ const { createOffsiteStore, objectPrefix } = require("./backupOffsite");
+ const { tryPgDump } = require("./backupPgDump");
+ const {
+@@ -1427,6 +1428,7 @@ function createBackupRecoveryService({
+     } catch (error) {
+       if (error.status) throw error;
+     }
++    inner = innerArchiveBuffer(inner);
+     let parsed;
+     try {
+       parsed = gunzipJson(inner);
+@@ -1481,6 +1483,25 @@ function createBackupRecoveryService({
+     throw error;
+   }
+ 
++  function prepareDownload(row, payload) {
++    if (rowIsDump(row) || looksLikeZip(payload)) {
++      return {
++        buffer: payload,
++        fileName: String(row.file_name || "dentasync-backup.dump"),
++        contentType: "application/octet-stream",
++      };
++    }
++    const zip = packReadableBackupZip(payload, publicBackup(row));
++    const base = String(row.file_name || "dentasync-backup.dsb")
++      .replace(/\.dsb$/i, "")
++      .replace(/\.zip$/i, "");
++    return {
++      buffer: zip,
++      fileName: `${base}.zip`,
++      contentType: "application/zip",
++    };
++  }
++
+   async function listIndependentBackups() {
+     if (!offsite.store) {
+       const error = new Error("Independent backup storage is not configured.");
+@@ -2372,6 +2393,7 @@ function createBackupRecoveryService({
+     deleteBackup,
+     transferLegacyBackup,
+     loadArchiveBuffer,
++    prepareDownload,
+     listIndependentBackups,
+     loadIndependentArchive,
+     scheduleIsDue,
+diff --git a/backend/test/backupReadableZip.test.js b/backend/test/backupReadableZip.test.js
+new file mode 100644
+index 0000000..89493e5
+--- /dev/null
++++ b/backend/test/backupReadableZip.test.js
+@@ -0,0 +1,100 @@
++"use strict";
++
++const assert = require("node:assert/strict");
++const test = require("node:test");
++const {
++  gzipJson,
++  createBackupRecoveryService,
++  BACKUP_MAGIC,
++  FORMAT_VERSION,
++} = require("../services/backupRecovery");
++const {
++  looksLikeZip,
++  packReadableBackupZip,
++  unpackReadableBackupZip,
++  unpackZipStore,
++} = require("../services/backupReadableZip");
++
++function memoryDb() {
++  const backups = [];
++  const tables = { users: [{ id: "p1" }] };
++  async function query(sql, params = []) {
++    const text = String(sql);
++    if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
++    if (text.includes("pg_advisory_unlock")) return { rows: [] };
++    if (text.includes("FROM pg_class")) return { rows: [{ name: "users" }, { name: "admin_portal_backups" }] };
++    if (text.includes("json_agg")) return { rows: [{ rows: tables.users }] };
++    if (text.includes("FROM admin_portal_settings")) return { rows: [{ setting_value: { schedule: "manual" } }] };
++    if (text.includes("INSERT INTO admin_portal_backups")) {
++      const row = {
++        id: "zip-1",
++        backup_type: "manual",
++        status: "in_progress",
++        file_name: "pending.dsb",
++        created_at: new Date().toISOString(),
++      };
++      backups.unshift(row);
++      return { rows: [row] };
++    }
++    if (text.includes("UPDATE admin_portal_backups") && text.includes("status = 'success'")) {
++      Object.assign(backups[0], {
++        status: "success",
++        file_name: params[1],
++        byte_size: params[2],
++        checksum_sha256: params[3],
++        payload: params[8],
++        table_count: params[5],
++        row_count: params[6],
++        pipeline_status: "completed",
++        file_manifest: params[15] ? JSON.parse(params[15]) : [],
++      });
++      return { rows: [backups[0]] };
++    }
++    if (text.includes("UPDATE admin_portal_backups")) return { rows: backups };
++    if (text.includes("INSERT INTO admin_portal_backup_operations")) return { rows: [] };
++    if (text.includes("FROM patient_portal_documents") || text.includes("FROM dental_procedure") || text.includes("FROM prescription") || text.includes("FROM admin_portal_document")) {
++      return { rows: [] };
++    }
++    if (text.includes("COUNT(*)") && text.includes("admin_portal_backups")) return { rows: [{ count: 1 }] };
++    if (text.includes("DELETE FROM admin_portal_backups")) return { rows: [] };
++    if (text.includes("SELECT id") && text.includes("backup_type")) return { rows: [] };
++    throw new Error(`Unexpected test query: ${text}`);
++  }
++  return { backups, query, connect: async () => ({ query, release() {} }) };
++}
++
++test("readable zip opens in Explorer layout and still parses as a DentaSync archive", () => {
++  const gzip = gzipJson({
++    magic: BACKUP_MAGIC,
++    formatVersion: FORMAT_VERSION,
++    tables: { users: { rows: [{ id: "p1" }] } },
++  });
++  const zip = packReadableBackupZip(gzip, {
++    formatLabel: ".dsb",
++    tableCount: 1,
++    fileCoverage: { status: "incomplete", label: "missing files" },
++    fileManifest: [{ relativePath: "uploads/prescriptions/rx.pdf", reason: "missing_referenced_file" }],
++  });
++  assert.equal(looksLikeZip(zip), true);
++  const files = unpackZipStore(zip);
++  assert.ok(String(files["README.txt"]).includes("DentaSync"));
++  assert.ok(String(files["MANIFEST.json"]).includes("incomplete"));
++  const inner = unpackReadableBackupZip(zip);
++  const parsed = JSON.parse(require("zlib").gunzipSync(inner).toString("utf8"));
++  assert.equal(parsed.magic, BACKUP_MAGIC);
++});
++
++test("createBackup download zip round-trips through parseAndValidatePayload", async () => {
++  process.env.BACKUP_SKIP_PG_DUMP = "true";
++  const db = memoryDb();
++  const service = createBackupRecoveryService({ db, env: { BACKUP_SKIP_PG_DUMP: "true" }, notifyAdmin: async () => 0 });
++  const backup = await service.createBackup({ type: "manual", actor: { id: "a1" } });
++  const packed = db.backups[0].payload;
++  const download = service.prepareDownload(db.backups[0], packed);
++  assert.match(download.fileName, /\.zip$/);
++  assert.equal(download.contentType, "application/zip");
++  const parsed = service.parseAndValidatePayload(download.buffer);
++  assert.equal(parsed.magic, BACKUP_MAGIC);
++  assert.equal(parsed.tables.users.rows[0].id, "p1");
++  assert.equal(backup.status, "success");
++});
+diff --git a/frontend/src/pages/AdminBackupPage.jsx b/frontend/src/pages/AdminBackupPage.jsx
+index 350c11d..05e1491 100644
+--- a/frontend/src/pages/AdminBackupPage.jsx
++++ b/frontend/src/pages/AdminBackupPage.jsx
+@@ -666,7 +666,19 @@ export function AdminBackupPage() {
+             <div><dt>pg_dump</dt><dd>{details.pgDumpStatus || "—"}</dd></div>
+             <div><dt>Tables</dt><dd>{details.tableCount} · {details.rowCount} rows</dd></div>
+             <div><dt>Files in manifest</dt><dd>{Array.isArray(details.fileManifest) ? details.fileManifest.filter((item) => item?.kind !== "coverage").length : 0}</dd></div>
+-            <div><dt>File coverage</dt><dd>{details.limitedFileCoverage ? "PostgreSQL data only — X-rays/PDFs not in this .dump" : details.fileCoverage?.label || "—"}</dd></div>
++            <div><dt>File coverage</dt><dd>{details.fileCoverage?.label || (details.limitedFileCoverage ? "Limited — X-rays/PDFs are not fully packed" : "—")}</dd></div>
++            {Array.isArray(details.fileManifest) && details.fileManifest.some((item) => item?.reason) ? (
++              <div>
++                <dt>Missing packed files</dt>
++                <dd>
++                  {details.fileManifest
++                    .filter((item) => item?.reason)
++                    .map((item) => item.relativePath || item.storedName)
++                    .filter(Boolean)
++                    .join("; ") || "—"}
++                </dd>
++              </div>
++            ) : null}
+             <div><dt>Restore drill</dt><dd>{details.restoreVerified ? "Passed for this archive" : "Not restore-verified"}</dd></div>
+             <div><dt>Secret fields excluded</dt><dd>{Array.isArray(details.excludedFields) ? details.excludedFields.length : 0}</dd></div>
+             <div><dt>Legacy vs independent</dt><dd>{details.offsiteProtected ? "Independently protected" : "Legacy database-stored (not off-site protected)"}</dd></div>
+-- 
+2.56.1.windows.1
+
