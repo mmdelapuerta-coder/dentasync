@@ -1899,9 +1899,10 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                   <span className="eyebrow">Closed-day follow-up</span>
                   <h2>Needs Review</h2>
                   <p className="muted-copy">
-                    These Called or In Treatment encounters were still unresolved at 6:00 PM on the original clinic
-                    date. They are not today&apos;s tickets and are not used in wait estimates. Add any missing
-                    treatment on the original service date, then choose Complete visit or Cancel visit.
+                    These In Treatment encounters were still unresolved at 6:00 PM on the original clinic date.
+                    Waiting and Called visits from that day were cancelled automatically. They are not today&apos;s
+                    tickets and are not used in wait estimates. Add any missing treatment on the original service
+                    date, then choose Complete visit or Cancel visit.
                   </p>
                 </div>
               </div>

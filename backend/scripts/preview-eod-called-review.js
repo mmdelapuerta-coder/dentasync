@@ -1,8 +1,8 @@
 "use strict";
 
 // Preview-only. Does not write. Do not run against the live database from an agent.
-// Eligible unresolved visits: still open after the visit date, Called / In Treatment /
-// or Waiting with call evidence. Cancelled and Completed rows are listed as skipped.
+// Eligible unresolved visits: still open after the visit date. Waiting and Called
+// cancel; In Treatment (or chair-started) goes to dentist review.
 
 const clinicSchedule = require("../services/clinicSchedule");
 
@@ -16,14 +16,8 @@ const ELIGIBLE_SQL = `
     queue.branch_id,
     (queue.checked_in_at AT TIME ZONE $1)::date AS visit_date,
     CASE
-      WHEN queue.status IN ('called', 'preparing', 'dentist') THEN 'needs_review'
-      WHEN queue.called_at IS NOT NULL OR queue.serving_started_at IS NOT NULL THEN 'needs_review'
-      WHEN EXISTS (
-        SELECT 1 FROM patient_portal_queue_status_events ev
-        WHERE ev.queue_entry_id = queue.id
-          AND ev.to_status IN ('called', 'preparing', 'dentist')
-      ) THEN 'needs_review'
-      WHEN queue.status IN ('checked_in', 'waiting') THEN 'cancelled'
+      WHEN queue.status = 'dentist' OR queue.serving_started_at IS NOT NULL THEN 'needs_review'
+      WHEN queue.status IN ('checked_in', 'waiting', 'preparing', 'called') THEN 'cancelled'
       ELSE NULL
     END AS proposed_status
   FROM patient_portal_queue_entries AS queue
@@ -46,7 +40,7 @@ async function previewEligibleUnresolvedVisits(db, now = new Date()) {
     proposedCancelNeverCalled: cancel.length,
     rows: result.rows,
     skippedPolicy:
-      "Do not reopen cancelled or completed visits. Apply only to still-open Called, In Treatment, or previously-called Waiting rows.",
+      "Do not reopen cancelled or completed visits. Waiting and Called cancel; In Treatment needs dentist review.",
   };
 }
 

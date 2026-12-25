@@ -821,8 +821,12 @@ export function DentistQueuePage() {
         <div className="dentist-panel__heading">
           <div>
             <span className="eyebrow">Treatment priority stream</span>
-            <h2>Patient Queue</h2>
-            <p>{QUEUE_WAIT_DISCLAIMER}</p>
+            <h2>{tab === "needs_review" ? "End-of-day In Treatment review" : "Patient Queue"}</h2>
+            <p>
+              {tab === "needs_review"
+                ? "In Treatment visits still open after 6:00 PM Asia/Manila stay here until you mark them Completed or Cancelled. Waiting and Called visits from that day were cancelled automatically. They are not today's live tickets."
+                : QUEUE_WAIT_DISCLAIMER}
+            </p>
           </div>
           <div className="dentist-tabs" role="tablist" aria-label="Queue tabs">
             {tabs.map((item) => (
@@ -858,7 +862,7 @@ export function DentistQueuePage() {
                   {tab === "needs_review" ? null : <th>Est. Wait</th>}
                   {tab === "needs_review" ? null : <th>Est. Call</th>}
                   <th>Status Check</th>
-                  <th>Operational Control</th>
+                  {tab === "needs_review" ? null : <th>Operational Control</th>}
                 </tr>
               </thead>
               <tbody>
@@ -931,12 +935,10 @@ export function DentistQueuePage() {
                       </>
                     )}
                     <td data-label="Status Check">
-                      <DentistStatusBadge status={tab === "needs_review" ? "needs_review" : entry.status} />
-                    </td>
-                    <td data-label="Operational Control">
-                      <div className="dentist-row-actions">
+                      <div className="dentist-review-status-cell">
+                        <DentistStatusBadge status={tab === "needs_review" ? "needs_review" : entry.status} />
                         {tab === "needs_review" ? (
-                          <>
+                          <div className="dentist-row-actions">
                             <button
                               type="button"
                               className="button button--primary button--compact"
@@ -959,8 +961,13 @@ export function DentistQueuePage() {
                             >
                               Cancel visit
                             </button>
-                          </>
+                          </div>
                         ) : null}
+                      </div>
+                    </td>
+                    {tab === "needs_review" ? null : (
+                    <td data-label="Operational Control">
+                      <div className="dentist-row-actions">
                         {tab !== "needs_review" && (entry.status === "called" || entry.status === "in_chair") ? (
                           <button
                             type="button"
@@ -1006,6 +1013,7 @@ export function DentistQueuePage() {
                         ) : null}
                       </div>
                     </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -1016,7 +1024,7 @@ export function DentistQueuePage() {
             title={tab === "needs_review" ? "No visits waiting for review." : "No records found."}
             detail={
               tab === "needs_review"
-                ? "Called and In Treatment encounters still open after 6:00 PM Asia/Manila appear here. They are not today's live tickets."
+                ? "In Treatment visits still open after 6:00 PM Asia/Manila appear here. Waiting and Called visits from that day were cancelled automatically."
                 : "After staff RFID or desk check-in, patients appear under In Line for your dentist schedule. Use Call Next to move them to On Going."
             }
           />

@@ -1087,6 +1087,11 @@ export function AppointmentsPage() {
             </span>
             <span>{visitLabel}</span>
           </p>
+          {appointment.cancellationReason === "end_of_clinic_day_unprocessed" ? (
+            <p className="muted-copy">Cancelled at end of clinic day—visit not processed.</p>
+          ) : appointment.cancellationReason === "dentist_end_of_day_review" ? (
+            <p className="muted-copy">Cancelled after dentist end-of-day review.</p>
+          ) : null}
           {manage.cancel || manage.reschedule ? (
             <div className="appointment-history-card__actions">
               {manage.reschedule ? (

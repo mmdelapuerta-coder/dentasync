@@ -11,7 +11,7 @@ async function migrate() {
     console.log(`Applied migrations/${name}`);
   }
   console.log(
-    "At 6:00 PM Asia/Manila, never-called Waiting visits cancel; Called and In Treatment go to dentist review."
+    "At 6:00 PM Asia/Manila, leftover Waiting and Called visits cancel; leftover In Treatment goes to dentist review."
   );
 }
 

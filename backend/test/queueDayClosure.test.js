@@ -80,6 +80,8 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
     ALTER TABLE patient_portal_queue_entries ADD COLUMN IF NOT EXISTS check_in_method TEXT;
     ALTER TABLE patient_portal_queue_entries ADD COLUMN IF NOT EXISTS branch_id BIGINT;
     ALTER TABLE clinic_patient_treatments ADD COLUMN IF NOT EXISTS queue_entry_id BIGINT;
+    ALTER TABLE clinic_patient_treatments ADD COLUMN IF NOT EXISTS visit_sequence INTEGER;
+    ALTER TABLE clinic_patient_treatments ADD COLUMN IF NOT EXISTS appointment_id BIGINT;
     ALTER TABLE patient_portal_appointments ADD COLUMN IF NOT EXISTS branch_id BIGINT;
     ALTER TABLE clinic_patient_records ADD COLUMN IF NOT EXISTS archived BOOLEAN DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS clinic_daily_queue_counters (
@@ -274,8 +276,8 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
   );
   const byId = Object.fromEntries(afterClose.rows.map((row) => [Number(row.id), row]));
   assert.equal(byId[waiting.id].status, "cancelled");
-  assert.equal(byId[called.id].status, "needs_review");
-  assert.equal(byId[calledTicket.id].status, "needs_review");
+  assert.equal(byId[called.id].status, "cancelled");
+  assert.equal(byId[calledTicket.id].status, "cancelled");
   assert.equal(byId[treating.id].status, "needs_review");
   assert.equal(byId[done.id].status, "completed");
   assert.equal(byId[otherBranch.id].status, "cancelled");
@@ -341,6 +343,30 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
   );
   assert.equal(auditsAgain.rows[0].count, 5);
 
+  const leftoverCalledReview = await insertQueue({
+    status: "needs_review",
+    token: "A-called-review",
+    at: checkIn,
+    userId: patientB,
+  });
+  await db.query(
+    `UPDATE patient_portal_queue_entries
+     SET closure_from_status = 'called',
+         closed_operating_date = $2::date,
+         reviewed_at = NULL,
+         serving_started_at = NULL
+     WHERE id = $1`,
+    [leftoverCalledReview.id, day]
+  );
+  const convertedCalled = await closeDueQueueDays(db, manilaInstant(day, "18:08"));
+  assert.ok(convertedCalled.closed >= 1);
+  const convertedCalledRow = await db.query(`SELECT status FROM patient_portal_queue_entries WHERE id = $1`, [
+    leftoverCalledReview.id,
+  ]);
+  assert.equal(convertedCalledRow.rows[0].status, "cancelled");
+  const convertedAgain = await closeDueQueueDays(db, manilaInstant(day, "18:09"));
+  assert.equal(convertedAgain.closed, 0);
+
   const returnedToWaiting = await insertQueue({
     status: "waiting",
     token: "A-004b",
@@ -364,7 +390,7 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
   const returnedRow = await db.query(`SELECT status FROM patient_portal_queue_entries WHERE id = $1`, [
     returnedToWaiting.id,
   ]);
-  assert.equal(returnedRow.rows[0].status, "needs_review");
+  assert.equal(returnedRow.rows[0].status, "cancelled");
 
   const concurrentA = insertQueue({
     status: "waiting",
@@ -494,7 +520,23 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
   });
   assert.equal(adminDenied.status, 403);
 
-  const racing = await insertQueue({ status: "waiting", token: "A-006b", at: checkIn, userId: patient });
+  const racingAppointment = await db.query(
+    `INSERT INTO patient_portal_appointments (
+       user_id, service_id, service_name, dentist_id, dentist_name,
+       appointment_date, appointment_time, coverage_type, estimated_cost, status, branch_id
+     ) VALUES (
+       $1, 'consult', 'Consultation', $2, 'Dr. Tala Queue',
+       '2026-11-20', '16:30', 'self_pay', 500, 'checked_in', $3
+     ) RETURNING id`,
+    [String(patient), String(dentist), mainId]
+  );
+  const racing = await insertQueue({
+    status: "waiting",
+    token: "A-006b",
+    at: checkIn,
+    userId: patient,
+    appointmentId: racingAppointment.rows[0].id,
+  });
   await db.query(`UPDATE patient_portal_queue_entries SET status = 'dentist' WHERE id = $1`, [racing.id]);
   await closeDueQueueDays(db, manilaInstant(day, "18:40"));
   const raced = await db.query(`SELECT status FROM patient_portal_queue_entries WHERE id = $1`, [racing.id]);
@@ -559,7 +601,7 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
   assert.equal(treatingLog.status, "completed");
   const calledLog = source.find((row) => row.token === "A-002" || row.token === "A-002c");
   assert.ok(calledLog);
-  assert.equal(calledLog.status, "needs_review");
+  assert.equal(calledLog.status, "cancelled");
 
   const reviewQueue = await request("GET", "/api/dentist/queue?tab=needs_review", {
     id: dentist,

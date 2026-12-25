@@ -118,17 +118,10 @@ async function closeBranchOperatingDate(client, { branchId, operatingDate, now =
      )
      UPDATE patient_portal_queue_entries AS queue
      SET status = CASE
-           WHEN closing.previous_status IN ('called', 'preparing', 'dentist')
-             OR closing.called_at IS NOT NULL
+           WHEN closing.previous_status = 'dentist'
              OR closing.serving_started_at IS NOT NULL
-             OR EXISTS (
-               SELECT 1
-               FROM patient_portal_queue_status_events AS ev
-               WHERE ev.queue_entry_id = closing.id
-                 AND ev.to_status IN ('called', 'preparing', 'dentist')
-             )
            THEN 'needs_review'
-           WHEN closing.previous_status IN ('checked_in', 'waiting') THEN 'cancelled'
+           WHEN closing.previous_status IN ('checked_in', 'waiting', 'preparing', 'called') THEN 'cancelled'
            ELSE queue.status
          END,
          closure_from_status = COALESCE(queue.closure_from_status, closing.previous_status),
@@ -142,7 +135,23 @@ async function closeBranchOperatingDate(client, { branchId, operatingDate, now =
     [branchId, tz, operatingDate]
   );
 
-  const cancelledAppointmentIds = updated.rows
+  const leftoverCalled = await client.query(
+    `UPDATE patient_portal_queue_entries AS queue
+     SET status = 'cancelled',
+         review_outcome = NULL,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE queue.branch_id = $1
+       AND queue.closed_operating_date = $2::date
+       AND queue.status = 'needs_review'
+       AND queue.reviewed_at IS NULL
+       AND queue.serving_started_at IS NULL
+       AND COALESCE(queue.closure_from_status, '') IN ('checked_in', 'waiting', 'preparing', 'called')
+     RETURNING queue.id, queue.token, queue.status, queue.appointment_id, queue.closure_from_status AS previous_status, queue.user_id`,
+    [branchId, operatingDate]
+  );
+
+  const closedRows = [...updated.rows, ...leftoverCalled.rows];
+  const cancelledAppointmentIds = closedRows
     .filter((row) => row.status === "cancelled" && row.appointment_id)
     .map((row) => row.appointment_id);
   await cancelLinkedAppointments(client, {
@@ -152,23 +161,23 @@ async function closeBranchOperatingDate(client, { branchId, operatingDate, now =
     cancelledBy: "system",
   });
 
-  if (updated.rowCount) {
+  if (closedRows.length) {
     await client.query(
       `UPDATE clinic_queue_day_closures
        SET updated_count = updated_count + $3,
            closed_at = CURRENT_TIMESTAMP
        WHERE branch_id = $1
          AND operating_date = $2::date`,
-      [branchId, operatingDate, updated.rowCount]
+      [branchId, operatingDate, closedRows.length]
     );
   }
 
-  for (const row of updated.rows) {
+  for (const row of closedRows) {
     const fromStatus = row.previous_status;
     const detail =
       row.status === "cancelled"
         ? `Automatic 6:00 PM Asia/Manila end-of-day cancel on ${operatingDate}. Status ${fromStatus} → cancelled. ${END_OF_DAY_CANCEL_NOTE}. Check-in timestamp unchanged.`
-        : `Automatic 6:00 PM Asia/Manila end-of-day review on ${operatingDate}. Status ${fromStatus} → ${row.status}. Called or In Treatment encounters need dentist review. Check-in timestamp unchanged.`;
+        : `Automatic 6:00 PM Asia/Manila end-of-day review on ${operatingDate}. Status ${fromStatus} → ${row.status}. In Treatment encounters need dentist review. Check-in timestamp unchanged.`;
     await writeAdminAudit(client, {
       ...SYSTEM_ACTOR,
       action: "queue_day_closure",
@@ -183,8 +192,8 @@ async function closeBranchOperatingDate(client, { branchId, operatingDate, now =
   return {
     branchId,
     operatingDate,
-    updated: updated.rowCount,
-    ids: updated.rows.map((row) => Number(row.id)),
+    updated: closedRows.length,
+    ids: closedRows.map((row) => Number(row.id)),
     dueAt: now.toISOString(),
   };
 }
@@ -318,7 +327,7 @@ async function finalizeNeedsReviewVisit(
     }
 
     if (nextStatus === "completed") {
-      const treatments = await clinicalPatients.listTreatmentsForVisit(client, {
+      const treatments = await clinicalPatients.listTreatmentsForVisit(db, {
         queueEntryId: queueId,
         appointmentId: row.appointment_id || null,
       });

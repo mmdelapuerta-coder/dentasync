@@ -109,6 +109,7 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
       status: "cancelled",
       statusLabel: "Cancelled",
       queueOutcome: "cancelled",
+      cancellationReason: "end_of_clinic_day_unprocessed",
       visitType: "booked",
       canCancel: false,
       canReschedule: false,
@@ -294,6 +295,33 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
   app.get("/api/staff/rfid-events", (_req, res) => res.json({ events: [] }));
   app.get("/api/staff/check-in/qr-session", (_req, res) => res.json({ session: null }));
   app.get("/api/staff/queue", (_req, res) => res.json({ queue, updatedAt: new Date().toISOString() }));
+  app.get("/api/dentist/queue", (req, res) => {
+    const tab = String(req.query.tab || "inline");
+    const reviewEntry = {
+      id: 88,
+      token: "A-003",
+      patientName: "Pearl Amethyst",
+      clinicPatientId: "P-2026-1120",
+      status: "needs_review",
+      previousStatus: "dentist",
+      previousStatusLabel: "In Treatment",
+      visitDate: "2026-11-20",
+      branchName: "Mandaluyong",
+      procedures: [{ id: 1, name: "Filling", status: "in_progress" }],
+    };
+    return res.json({
+      updatedAt: new Date().toISOString(),
+      counts: { ongoing: 0, inline: 0, completed: 1, needs_review: 1 },
+      queue: tab === "needs_review" || tab === "review" ? [reviewEntry] : [],
+    });
+  });
+  app.post("/api/dentist/queue/:id/review", (req, res) => {
+    reviews.push(req.body);
+    return res.json({
+      message: "Visit review saved.",
+      visit: { id: Number(req.params.id), status: req.body.outcome },
+    });
+  });
   app.get("/api/staff/check-ins", (_req, res) =>
     res.json({
       checkIns,
@@ -392,12 +420,22 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
   await page.waitForFunction(() => document.body.innerText.includes("Cancelled"));
   const history = await page.evaluate(() => document.body.innerText);
   assert.match(history, /Completed/);
+  assert.match(history, /Cancelled at end of clinic day/);
   assert.doesNotMatch(history, /No-show/);
   await page.screenshot({ path: path.join(artifactsDir, "queue_eod_patient_history_desktop.png"), fullPage: true });
   await page.reload({ waitUntil: "networkidle0" });
   await page.waitForFunction(() => document.body.innerText.includes("Cancelled") && document.body.innerText.includes("Completed"));
 
   await signIn("dentist");
+  await page.goto(`${url}/dentist/queue?tab=needs_review`, { waitUntil: "networkidle0" });
+  await page.waitForFunction(() => document.body.innerText.includes("End-of-day In Treatment review"));
+  const dentistQueue = await page.evaluate(() => document.body.innerText);
+  assert.match(dentistQueue, /Pearl Amethyst/);
+  assert.match(dentistQueue, /Complete visit/);
+  assert.match(dentistQueue, /Waiting and Called/);
+  assert.doesNotMatch(dentistQueue, /A-001/);
+  await page.screenshot({ path: path.join(artifactsDir, "queue_eod_dentist_queue_review_desktop.png"), fullPage: true });
+
   await page.goto(`${url}/dentist/appointments`, { waitUntil: "networkidle0" });
   await page.waitForFunction(() => document.body.innerText.includes("Pearl Amethyst"));
   assert.match(await page.evaluate(() => document.body.innerText), /completed/i);
