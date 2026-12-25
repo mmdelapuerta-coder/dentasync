@@ -1576,12 +1576,9 @@ function createStaffPortalRouter({
       error.status = 404;
       throw error;
     }
-    const relationship = await recordAccess.staffQualifyingRelationship(db, detail.record, branchId);
-    if (!relationship.allowed) {
-      const error = new Error("Patient record not found.");
-      error.status = 404;
-      throw error;
-    }
+    // Staff Patient Records is a clinic-wide directory (same as Dentist).
+    // A qualifying appointment is not required to list or open a record.
+    const relationship = { allowed: true, branchIds: branchId ? [String(branchId)] : [] };
     return { detail, relationship, branchId };
   }
 
@@ -1594,14 +1591,14 @@ function createStaffPortalRouter({
       return res.status(error.status || 403).json({ message: error.message });
     }
     try {
+      const listOptions = {
+        search,
+        limit: null,
+        directory: true,
+      };
       const [patients, total] = await Promise.all([
-        clinicalPatients.listClinicalRecords(db, {
-          search,
-          limit: 100,
-          branchId,
-          appointmentScoped: true,
-        }),
-        clinicalPatients.countClinicalRecords(db, { search, branchId, appointmentScoped: true }),
+        clinicalPatients.listClinicalRecords(db, listOptions),
+        clinicalPatients.countClinicalRecords(db, listOptions),
       ]);
       return res.json({
         total,

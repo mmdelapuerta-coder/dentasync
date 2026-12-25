@@ -2096,7 +2096,7 @@ function createDentistPortalRouter({
     try {
       const listOptions = {
         search,
-        limit: 100,
+        limit: null,
         directory: true,
       };
       const [patients, total] = await Promise.all([
