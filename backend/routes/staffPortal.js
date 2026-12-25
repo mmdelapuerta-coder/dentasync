@@ -1785,11 +1785,9 @@ function createStaffPortalRouter({
         actor: { id: req.staff.id, name, role: "staff" },
       };
     },
-    filterDocuments: (rows, opened) =>
-      (rows || []).filter((row) => {
-        const origin = row.originating_branch_id;
-        return origin == null || origin === "" || String(origin) === String(opened.branchId);
-      }),
+    // Clinic-wide directory (eee2f52): staff see every document and X-ray
+    // for the patient, from any branch. Dentist keeps its own access filter.
+    filterDocuments: (rows) => rows || [],
   });
   attachStaffClinicalMutations(router, {
     db,
@@ -2045,20 +2043,26 @@ function createStaffPortalRouter({
     try {
       const opened = await requireStaffEligibleRecord(req, recordId);
       const linkedUserId = opened.detail.record.linkedUserId;
-      if (!linkedUserId) {
-        return res.json({ [responseKey]: [] });
+      const params = [];
+      let ownerSql;
+      if (linkedUserId) {
+        params.push(String(linkedUserId));
+        ownerSql = "user_id = $1";
+      } else {
+        // Walk-in / clinic-only record: load documents attached to this clinical record.
+        params.push(recordId);
+        ownerSql = "record_id = $1";
       }
-      const params = [String(linkedUserId)];
       let typeSql = "";
       if (documentType) {
         params.push(documentType);
-        typeSql = ` AND document_type = $2`;
+        typeSql = ` AND document_type = $${params.length}`;
       }
       const documentsResult = await db
         .query(
           `SELECT id, original_name, mime_type, byte_size, created_at, document_type, originating_branch_id
            FROM patient_portal_documents
-           WHERE user_id = $1${typeSql}
+           WHERE ${ownerSql}${typeSql}
            ORDER BY created_at DESC`,
           params
         )
@@ -2067,16 +2071,12 @@ function createStaffPortalRouter({
           return db.query(
             `SELECT id, original_name, mime_type, byte_size, created_at, document_type
              FROM patient_portal_documents
-             WHERE user_id = $1${typeSql}
+             WHERE ${ownerSql}${typeSql}
              ORDER BY created_at DESC`,
             params
           );
         });
-      const branchId = String(opened.branchId);
-      const rows = (documentsResult.rows || []).filter((row) => {
-        const origin = row.originating_branch_id;
-        return origin == null || origin === "" || String(origin) === branchId;
-      });
+      const rows = documentsResult.rows || [];
       return res.json({
         [responseKey]: rows.map((document) => ({
           id: document.id,

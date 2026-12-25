@@ -166,14 +166,27 @@ function attachClinicalDocumentRoutes(router, {
     try {
       const opened = await openRecord(req, recordId);
       const linkedUserId = opened.detail.record.linkedUserId;
-      if (!linkedUserId) {
-        return res.json({
-          documents: [],
-          policy: clinicalDocuments.RETENTION_POLICY_NOTE,
-          message: "No linked patient portal account — dental documents appear after the patient registers.",
-        });
+      let result;
+      if (linkedUserId) {
+        result = await clinicalDocuments.listDentalDocuments(db, linkedUserId);
+      } else {
+        // Walk-in / clinic-only record: documents attached to this clinical record.
+        try {
+          result = await db.query(
+            `SELECT id, original_name, mime_type, byte_size, created_at, document_type,
+                    originating_branch_id, category, notes, uploaded_by_role,
+                    retention_review_at, retention_status, status
+             FROM patient_portal_documents
+             WHERE record_id = $1
+               AND document_type = ANY($2::text[])
+             ORDER BY created_at DESC`,
+            [recordId, clinicalDocuments.DENTAL_DOCUMENT_TYPES]
+          );
+        } catch (error) {
+          if (error.code !== "42703" && error.code !== "42P01") throw error;
+          result = { rows: [] };
+        }
       }
-      const result = await clinicalDocuments.listDentalDocuments(db, linkedUserId);
       const seen = new Set();
       const documents = filterDocuments(result.rows || [], opened)
         .filter((row) => {
@@ -198,24 +211,25 @@ function attachClinicalDocumentRoutes(router, {
     try {
       const opened = await openRecord(req, recordId);
       const linkedUserId = opened.detail.record.linkedUserId;
-      if (!linkedUserId) return res.status(404).json({ message: "Document not found." });
+      const ownerSql = linkedUserId ? "user_id = $2" : "record_id = $2";
+      const ownerValue = linkedUserId ? String(linkedUserId) : recordId;
       let result;
       try {
         result = await db.query(
           `SELECT original_name, stored_name, mime_type, originating_branch_id, document_type
            FROM patient_portal_documents
-           WHERE id = $1 AND user_id = $2 AND document_type = ANY($3::text[])
+           WHERE id = $1 AND ${ownerSql} AND document_type = ANY($3::text[])
            LIMIT 1`,
-          [req.params.documentId, String(linkedUserId), clinicalDocuments.DENTAL_DOCUMENT_TYPES]
+          [req.params.documentId, ownerValue, clinicalDocuments.DENTAL_DOCUMENT_TYPES]
         );
       } catch (error) {
         if (error.code !== "42703") throw error;
         result = await db.query(
           `SELECT original_name, stored_name, mime_type, document_type
            FROM patient_portal_documents
-           WHERE id = $1 AND user_id = $2 AND document_type = ANY($3::text[])
+           WHERE id = $1 AND ${ownerSql} AND document_type = ANY($3::text[])
            LIMIT 1`,
-          [req.params.documentId, String(linkedUserId), clinicalDocuments.DENTAL_DOCUMENT_TYPES]
+          [req.params.documentId, ownerValue, clinicalDocuments.DENTAL_DOCUMENT_TYPES]
         );
       }
       const visible = filterDocuments(result.rows || [], opened);
@@ -255,15 +269,16 @@ function attachClinicalDocumentRoutes(router, {
     try {
       const opened = await openRecord(req, recordId);
       const linkedUserId = opened.detail.record.linkedUserId;
-      if (!linkedUserId) return res.status(404).json({ message: "Document not found." });
+      const ownerSql = linkedUserId ? "user_id = $2" : "record_id = $2";
+      const ownerValue = linkedUserId ? String(linkedUserId) : recordId;
       let current;
       try {
         current = await db.query(
           `SELECT *
            FROM patient_portal_documents
-           WHERE id = $1 AND user_id = $2 AND document_type = ANY($3::text[])
+           WHERE id = $1 AND ${ownerSql} AND document_type = ANY($3::text[])
            LIMIT 1`,
-          [req.params.documentId, String(linkedUserId), clinicalDocuments.DENTAL_DOCUMENT_TYPES]
+          [req.params.documentId, ownerValue, clinicalDocuments.DENTAL_DOCUMENT_TYPES]
         );
       } catch (error) {
         if (error.code !== "42703") throw error;
@@ -288,9 +303,9 @@ function attachClinicalDocumentRoutes(router, {
                retained_at = CURRENT_TIMESTAMP,
                retained_by = $1,
                retained_by_name = $2
-           WHERE id = $3 AND user_id = $4
+           WHERE id = $3 AND ${ownerSql.replace("$2", "$4")}
            RETURNING *`,
-          [String(opened.actor.id), opened.actor.name, req.params.documentId, String(linkedUserId)]
+          [String(opened.actor.id), opened.actor.name, req.params.documentId, ownerValue]
         );
         return res.json({
           message: "Document retained as part of the patient record.",
@@ -301,8 +316,8 @@ function attachClinicalDocumentRoutes(router, {
       const stored = row.stored_name;
       await db.query(
         `DELETE FROM patient_portal_documents
-         WHERE id = $1 AND user_id = $2`,
-        [req.params.documentId, String(linkedUserId)]
+         WHERE id = $1 AND ${ownerSql}`,
+        [req.params.documentId, ownerValue]
       );
       const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, stored);
       if (filePath && fs.existsSync(filePath)) fs.unlink(filePath, () => {});
