@@ -26,6 +26,7 @@ import {
 } from "../components/DentalChart/dentalChartData";
 import { EmptyState, ErrorState, LoadingState, SectionHeading } from "../components/UI";
 import { DentistModal } from "../components/DentistUI";
+import { NeedsReviewVisitModal, cancellationReasonReady } from "../components/NeedsReviewVisitModal";
 import { DentalDocumentPreview } from "../components/DentalDocumentPreview";
 import { PrescriptionsPanel } from "../components/PrescriptionsPanel";
 import { formatDentistDate } from "../dentistUtils";
@@ -492,6 +493,8 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
   const [focusKey, setFocusKey] = useState(() => searchParams.get("focus") || "");
   const [recordSection, setRecordSection] = useState(null);
   const [reviewVisit, setReviewVisit] = useState(null);
+  const [pendingReview, setPendingReview] = useState(null);
+  const [reviewReason, setReviewReason] = useState("");
   const [reviewingOutcome, setReviewingOutcome] = useState("");
   const [payments, setPayments] = useState([]);
   const [xrays, setXrays] = useState([]);
@@ -880,30 +883,32 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
     revealTreatmentForm();
   }
 
-  async function finalizeReviewVisit(visit, outcome) {
+  function openReviewVisit(visit, outcome) {
     if (!detail?.patient?.id || !visit?.queueEntryId) return;
-    const confirmed = window.confirm(
-      outcome === "completed"
-        ? `Complete visit ${visit.token || visit.queueEntryId} from ${visit.visitDate || "this visit"}? This updates the encounter, appointment, and queue to Completed.`
-        : `Cancel visit ${visit.token || visit.queueEntryId} from ${visit.visitDate || "this visit"}? Saved treatments, notes, prescriptions, and audit history stay on the record.`
-    );
-    if (!confirmed) return;
-    let reason = null;
-    if (outcome === "cancelled") {
-      reason = window.prompt("Enter a cancellation reason for this visit.");
-      if (reason == null) return;
-      reason = String(reason).trim();
-      if (reason.length < 3) {
-        setError("A cancellation reason is required.");
-        return;
-      }
+    setPendingReview({ visit, outcome });
+    setReviewReason("");
+    setError("");
+  }
+
+  async function submitReviewVisit() {
+    const visit = pendingReview?.visit;
+    const outcome = pendingReview?.outcome;
+    if (!detail?.patient?.id || !visit?.queueEntryId || !outcome) return;
+    if (outcome === "cancelled" && !cancellationReasonReady(reviewReason)) {
+      setError("A cancellation reason is required.");
+      return;
     }
     setReviewingOutcome(`${visit.queueEntryId}:${outcome}`);
     setError("");
     setSuccess("");
     try {
-      const response = await recordsApi.reviewVisit(detail.patient.id, visit.queueEntryId, { outcome, reason });
+      const response = await recordsApi.reviewVisit(detail.patient.id, visit.queueEntryId, {
+        outcome,
+        reason: reviewReason,
+      });
       setSuccess(response.message || "Visit review saved.");
+      setPendingReview(null);
+      setReviewReason("");
       if (reviewVisit?.queueEntryId === visit.queueEntryId) setReviewVisit(null);
       await refreshPatientDetail(detail.patient.id, { silent: true });
     } catch (err) {
@@ -1942,7 +1947,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                           type="button"
                           className="button button--primary"
                           disabled={Boolean(reviewingOutcome)}
-                          onClick={() => finalizeReviewVisit(visit, "completed")}
+                          onClick={() => openReviewVisit(visit, "completed")}
                         >
                           {busyKey && reviewingOutcome.endsWith(":completed") ? "Saving…" : "Complete visit"}
                         </button>
@@ -1950,7 +1955,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                           type="button"
                           className="button button--secondary"
                           disabled={Boolean(reviewingOutcome)}
-                          onClick={() => finalizeReviewVisit(visit, "cancelled")}
+                          onClick={() => openReviewVisit(visit, "cancelled")}
                         >
                           {busyKey && reviewingOutcome.endsWith(":cancelled") ? "Saving…" : "Cancel visit"}
                         </button>
@@ -2512,6 +2517,27 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
             </button>
           </div>
         </DentistModal>
+      ) : null}
+
+      {pendingReview ? (
+        <NeedsReviewVisitModal
+          outcome={pendingReview.outcome}
+          copy={
+            pendingReview.outcome === "completed"
+              ? `Complete visit ${pendingReview.visit.token || pendingReview.visit.queueEntryId} from ${pendingReview.visit.visitDate || "this visit"}? This updates the encounter, appointment, and queue to Completed.`
+              : `Cancel visit ${pendingReview.visit.token || pendingReview.visit.queueEntryId} from ${pendingReview.visit.visitDate || "this visit"}? Saved treatments, notes, prescriptions, and audit history stay on the record.`
+          }
+          reason={reviewReason}
+          onReasonChange={setReviewReason}
+          busy={Boolean(reviewingOutcome)}
+          onClose={() => {
+            if (!reviewingOutcome) {
+              setPendingReview(null);
+              setReviewReason("");
+            }
+          }}
+          onConfirm={submitReviewVisit}
+        />
       ) : null}
     </div>
   );

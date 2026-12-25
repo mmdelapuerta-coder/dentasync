@@ -400,7 +400,7 @@ async function finalizeNeedsReviewVisit(
     throw error;
   }
   const cancelReason = String(reason || "").trim().slice(0, 500);
-  if (nextStatus === "cancelled" && cancelReason.length < 3) {
+  if (nextStatus === "cancelled" && !cancelReason) {
     const error = new Error("A cancellation reason is required.");
     error.status = 400;
     throw error;

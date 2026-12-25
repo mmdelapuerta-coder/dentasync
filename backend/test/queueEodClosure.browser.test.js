@@ -62,6 +62,7 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
 
   let visitStatus = "needs_review";
   const reviews = [];
+  const cancelledQueueIds = new Set();
   const app = express();
   app.use(express.json());
   app.use((req, res, next) => {
@@ -309,14 +310,16 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
       branchName: "Mandaluyong",
       procedures: [{ id: 1, name: "Filling", status: "in_progress" }],
     };
+    const reviewOpen = !cancelledQueueIds.has(88);
     return res.json({
       updatedAt: new Date().toISOString(),
-      counts: { ongoing: 0, inline: 0, completed: 1, needs_review: 1 },
-      queue: tab === "needs_review" || tab === "review" ? [reviewEntry] : [],
+      counts: { ongoing: 0, inline: 0, completed: 1, needs_review: reviewOpen ? 1 : 0 },
+      queue: (tab === "needs_review" || tab === "review") && reviewOpen ? [reviewEntry] : [],
     });
   });
   app.post("/api/dentist/queue/:id/review", (req, res) => {
     reviews.push(req.body);
+    if (req.body?.outcome === "cancelled") cancelledQueueIds.add(Number(req.params.id));
     return res.json({
       message: "Visit review saved.",
       visit: { id: Number(req.params.id), status: req.body.outcome },
@@ -436,6 +439,37 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
   assert.doesNotMatch(dentistQueue, /A-001/);
   await page.screenshot({ path: path.join(artifactsDir, "queue_eod_dentist_queue_review_desktop.png"), fullPage: true });
 
+  await page.evaluate(() =>
+    [...document.querySelectorAll(".dentist-row-actions button")].find((button) =>
+      /Cancel visit/i.test(button.textContent || "")
+    )?.click()
+  );
+  await page.waitForFunction(() => document.querySelector(".dentist-modal textarea"));
+  assert.equal(
+    await page.evaluate(() => document.querySelector(".dentist-modal .button--primary")?.disabled),
+    true
+  );
+  await page.evaluate(() => {
+    const area = document.querySelector(".dentist-modal textarea");
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+    setter.call(area, "Patient left before treatment");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.waitForFunction(
+    () => document.querySelector(".dentist-modal .button--primary") && !document.querySelector(".dentist-modal .button--primary").disabled
+  );
+  await page.evaluate(() => document.querySelector(".dentist-modal .button--primary")?.click());
+  await page.waitForFunction(
+    () =>
+      document.body.innerText.includes("Visit review saved") ||
+      document.body.innerText.includes("No visits waiting for review")
+  );
+  const afterQueueCancel = await page.evaluate(() => document.body.innerText);
+  assert.doesNotMatch(afterQueueCancel, /A-003/);
+  assert.ok(
+    reviews.some((row) => row.outcome === "cancelled" && /Patient left before treatment/.test(String(row.reason || "")))
+  );
+
   await page.goto(`${url}/dentist/appointments`, { waitUntil: "networkidle0" });
   await page.waitForFunction(() => document.body.innerText.includes("Pearl Amethyst"));
   assert.match(await page.evaluate(() => document.body.innerText), /completed/i);
@@ -461,6 +495,8 @@ test("Queue 6 PM cancellation and dentist end-of-day review fit Amethyst layouts
   await page.evaluate(() =>
     [...document.querySelectorAll("button")].find((button) => /Complete visit/i.test(button.textContent || ""))?.click()
   );
+  await page.waitForFunction(() => document.querySelector(".dentist-modal"));
+  await page.evaluate(() => document.querySelector(".dentist-modal .button--primary")?.click());
   await page.waitForFunction(() => document.body.innerText.includes("Visit marked Completed") || document.body.innerText.includes("review saved"));
   assert.ok(reviews.length >= 1);
   await page.goto(`${url}/dentist/patient-records/42`, { waitUntil: "networkidle0" });

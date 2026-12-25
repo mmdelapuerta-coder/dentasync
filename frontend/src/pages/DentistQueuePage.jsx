@@ -5,6 +5,7 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { EmptyState, ErrorState, LoadingState, SectionHeading } from "../components/UI";
 import { DentistModal, DentistStatusBadge } from "../components/DentistUI";
+import { NeedsReviewVisitModal, cancellationReasonReady } from "../components/NeedsReviewVisitModal";
 import { DentalChart } from "../components/DentalChart";
 import {
   PROCEDURE_FORM_OPTIONS,
@@ -581,7 +582,7 @@ export function DentistQueuePage() {
   async function submitReview() {
     if (!pendingReview?.entry) return;
     const outcome = pendingReview.outcome;
-    if (outcome === "cancelled" && String(reviewReason || "").trim().length < 3) {
+    if (outcome === "cancelled" && !cancellationReasonReady(reviewReason)) {
       setError("A cancellation reason is required.");
       return;
     }
@@ -1075,51 +1076,24 @@ export function DentistQueuePage() {
       ) : null}
 
       {pendingReview ? (
-        <DentistModal
-          title={pendingReview.outcome === "completed" ? "Complete visit?" : "Cancel visit?"}
-          onClose={() => {
-            if (!busy) setPendingReview(null);
-          }}
-        >
-          <p className="dentist-confirm-copy">
-            {pendingReview.outcome === "completed"
+        <NeedsReviewVisitModal
+          outcome={pendingReview.outcome}
+          copy={
+            pendingReview.outcome === "completed"
               ? `Complete ${pendingReview.entry.patientName}'s visit ${pendingReview.entry.token || pendingReview.entry.id} from ${pendingReview.entry.visitDate || "the original clinic date"}? Treatment documentation already on the record is required. This does not create a new check-in.`
-              : `Cancel ${pendingReview.entry.patientName}'s visit ${pendingReview.entry.token || pendingReview.entry.id} from ${pendingReview.entry.visitDate || "the original clinic date"}? Saved treatments, notes, and prescriptions stay on the record.`}
-          </p>
-          {pendingReview.outcome === "cancelled" ? (
-            <label className="field">
-              <span>Cancellation reason</span>
-              <textarea
-                value={reviewReason}
-                onChange={(event) => setReviewReason(event.target.value)}
-                rows={3}
-                required
-              />
-            </label>
-          ) : null}
-          <div className="dentist-modal__actions">
-            <button
-              type="button"
-              className="button button--secondary"
-              onClick={() => setPendingReview(null)}
-              disabled={Boolean(busy)}
-            >
-              Keep review open
-            </button>
-            <button
-              type="button"
-              className="button button--primary"
-              onClick={submitReview}
-              disabled={Boolean(busy)}
-            >
-              {busy.startsWith("review-")
-                ? "Saving…"
-                : pendingReview.outcome === "completed"
-                  ? "Complete visit"
-                  : "Cancel visit"}
-            </button>
-          </div>
-        </DentistModal>
+              : `Cancel ${pendingReview.entry.patientName}'s visit ${pendingReview.entry.token || pendingReview.entry.id} from ${pendingReview.entry.visitDate || "the original clinic date"}? Saved treatments, notes, and prescriptions stay on the record.`
+          }
+          reason={reviewReason}
+          onReasonChange={setReviewReason}
+          busy={busy.startsWith("review-")}
+          onClose={() => {
+            if (!busy) {
+              setPendingReview(null);
+              setReviewReason("");
+            }
+          }}
+          onConfirm={submitReview}
+        />
       ) : null}
     </div>
   );

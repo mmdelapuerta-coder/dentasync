@@ -9520,6 +9520,13 @@ body.is-queue-display .staff-mobile-nav {
 }
 .dentist-form { display: grid; gap: .9rem; }
 .dentist-modal__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+.dentist-modal__actions .button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+.dentist-modal .field {
+  margin: .75rem 0 1rem;
+}
 .dentist-confirm-copy { color: var(--text); font-size: .84rem; line-height: 1.55; }
 .dentist-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin-bottom: 1rem; }
 .dentist-detail-grid p { padding: .7rem; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-muted); font-size: .74rem; overflow-wrap: anywhere; }
