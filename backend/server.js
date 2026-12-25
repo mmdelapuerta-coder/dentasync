@@ -397,16 +397,20 @@ if (require.main === module) {
     applyQueueDayClosureSchema(db)
       .then(async (result) => {
         console.log(`Queue day closure schema ready (${result.file}).`);
-        if (!shouldApplyHistoricalQueueBackfillOnBoot(process.env)) {
-          console.log(
-            "Historical queue backfill skipped. Set QUEUE_EOD_HISTORICAL_BACKFILL=apply on Render if leftover In Treatment tickets remain."
-          );
-        } else {
-          const applied = await backfillHistoricalQueueDays(db, new Date(), { dryRun: false });
-          const before = applied.before || {};
-          console.log(
-            `Historical queue backfill: open=${before.eligibleOpen ?? 0} cancel=${before.proposedCancel ?? 0} needs_review=${before.proposedNeedsReview ?? 0} closed=${applied.closed} remaining=${applied.remainingOpen}`
-          );
+        try {
+          if (!shouldApplyHistoricalQueueBackfillOnBoot(process.env)) {
+            console.log(
+              "Historical queue backfill skipped. Set QUEUE_EOD_HISTORICAL_BACKFILL=apply on Render if leftover In Treatment tickets remain."
+            );
+          } else {
+            const applied = await backfillHistoricalQueueDays(db, new Date(), { dryRun: false });
+            const before = applied.before || {};
+            console.log(
+              `Historical queue backfill: open=${before.eligibleOpen ?? 0} cancel=${before.proposedCancel ?? 0} needs_review=${before.proposedNeedsReview ?? 0} closed=${applied.closed} remaining=${applied.remainingOpen}`
+            );
+          }
+        } catch (error) {
+          console.error("Historical queue backfill failed:", error.message);
         }
         queueDayClosureJob.start();
       })

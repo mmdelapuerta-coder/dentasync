@@ -14,6 +14,14 @@ async function writeAdminAudit(db, entry = {}) {
     ? entry.result
     : "success";
 
+  let savepoint = false;
+  try {
+    await db.query("SAVEPOINT admin_audit_write");
+    savepoint = true;
+  } catch {
+    savepoint = false;
+  }
+
   try {
     const response = await db.query(
       `INSERT INTO admin_portal_audit_logs (
@@ -35,8 +43,18 @@ async function writeAdminAudit(db, entry = {}) {
         entry.sessionId ? String(entry.sessionId).slice(0, 120) : null,
       ]
     );
+    if (savepoint) {
+      await db.query("RELEASE SAVEPOINT admin_audit_write");
+    }
     return response.rows[0] || null;
   } catch (error) {
+    if (savepoint) {
+      try {
+        await db.query("ROLLBACK TO SAVEPOINT admin_audit_write");
+      } catch {
+        // ignore
+      }
+    }
     if (error?.code === "42P01") {
       return null;
     }

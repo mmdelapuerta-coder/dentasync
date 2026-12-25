@@ -684,4 +684,43 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
   assert.equal(afterById[String(ancientChair.id)], "needs_review");
   const dryAgain = await backfillHistoricalQueueDays(db, manilaInstant(day, "18:53"), { dryRun: false });
   assert.equal(dryAgain.remainingOpen, 0);
+
+  await db.query(
+    `ALTER TABLE patient_portal_appointments
+       DROP COLUMN IF EXISTS cancellation_reason,
+       DROP COLUMN IF EXISTS cancelled_at,
+       DROP COLUMN IF EXISTS cancelled_by`
+  );
+  const prodShapeAppointment = await db.query(
+    `INSERT INTO patient_portal_appointments (
+       user_id, service_id, service_name, dentist_id, dentist_name,
+       appointment_date, appointment_time, coverage_type, estimated_cost, status, branch_id
+     ) VALUES (
+       $1, 'consult', 'Consultation', $2, 'Dr. Tala Queue',
+       '2026-10-22', '09:00', 'self_pay', 500, 'confirmed', $3
+     ) RETURNING id`,
+    [String(patientB), String(dentist), mainId]
+  );
+  const prodShapeWaiting = await insertQueue({
+    status: "waiting",
+    token: "A-PROD-W",
+    at: manilaInstant("2026-10-22", "09:00"),
+    userId: patientB,
+    appointmentId: prodShapeAppointment.rows[0].id,
+  });
+  const prodShapeChair = await insertQueue({
+    status: "dentist",
+    token: "A-PROD-D",
+    at: manilaInstant("2026-10-22", "10:00"),
+    userId: patient,
+  });
+  const prodShapeApply = await backfillHistoricalQueueDays(db, manilaInstant(day, "18:54"), { dryRun: false });
+  assert.ok(prodShapeApply.closed >= 2, "missing appointment cancel columns must not abort the EOD transaction");
+  const prodShapeAfter = await db.query(
+    `SELECT id, status FROM patient_portal_queue_entries WHERE id = ANY($1::bigint[])`,
+    [[prodShapeWaiting.id, prodShapeChair.id]]
+  );
+  const prodShapeById = Object.fromEntries(prodShapeAfter.rows.map((row) => [String(row.id), row.status]));
+  assert.equal(prodShapeById[String(prodShapeWaiting.id)], "cancelled");
+  assert.equal(prodShapeById[String(prodShapeChair.id)], "needs_review");
 });

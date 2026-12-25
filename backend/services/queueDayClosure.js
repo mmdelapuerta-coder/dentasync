@@ -75,24 +75,42 @@ async function listCloseableBranches(db) {
   }
 }
 
+async function withSavepoint(client, name, fn) {
+  await client.query(`SAVEPOINT ${name}`);
+  try {
+    const result = await fn();
+    await client.query(`RELEASE SAVEPOINT ${name}`);
+    return result;
+  } catch (error) {
+    try {
+      await client.query(`ROLLBACK TO SAVEPOINT ${name}`);
+    } catch {
+      // ignore
+    }
+    throw error;
+  }
+}
+
 async function cancelLinkedAppointments(client, { appointmentIds, reason, note, cancelledBy = "system" }) {
   const ids = [...new Set((appointmentIds || []).map((id) => Number(id)).filter((id) => Number.isSafeInteger(id) && id > 0))];
   if (!ids.length) return 0;
   try {
-    const updated = await client.query(
-      `UPDATE patient_portal_appointments AS appointment
-       SET status = 'cancelled',
-           cancellation_reason = $2,
-           cancelled_at = CURRENT_TIMESTAMP,
-           cancelled_by = $3,
-           notes = LEFT(CONCAT_WS(E'\\n', NULLIF(appointment.notes, ''), $4::text), 1200),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE appointment.id = ANY($1::bigint[])
-         AND appointment.status IN ('pending', 'confirmed', 'checked_in')
-       RETURNING id`,
-      [ids, reason, cancelledBy, note]
-    );
-    return updated.rowCount;
+    return await withSavepoint(client, "eod_cancel_appt_full", async () => {
+      const updated = await client.query(
+        `UPDATE patient_portal_appointments AS appointment
+         SET status = 'cancelled',
+             cancellation_reason = $2,
+             cancelled_at = CURRENT_TIMESTAMP,
+             cancelled_by = $3,
+             notes = LEFT(CONCAT_WS(E'\\n', NULLIF(appointment.notes, ''), $4::text), 1200),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE appointment.id = ANY($1::bigint[])
+           AND appointment.status IN ('pending', 'confirmed', 'checked_in')
+         RETURNING id`,
+        [ids, reason, cancelledBy, note]
+      );
+      return updated.rowCount;
+    });
   } catch (error) {
     if (error?.code !== "42703") throw error;
     const updated = await client.query(
@@ -353,13 +371,15 @@ function reviewOutcomeStatus(outcome) {
 async function completeLinkedAppointment(client, appointmentId) {
   if (!appointmentId) return;
   try {
-    await client.query(
-      `UPDATE patient_portal_appointments
-       SET status = 'completed', updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1
-         AND status IN ('pending', 'confirmed', 'checked_in', 'cancelled')`,
-      [appointmentId]
-    );
+    await withSavepoint(client, "eod_complete_appt", async () => {
+      await client.query(
+        `UPDATE patient_portal_appointments
+         SET status = 'completed', updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+           AND status IN ('pending', 'confirmed', 'checked_in', 'cancelled')`,
+        [appointmentId]
+      );
+    });
   } catch (error) {
     if (error?.code !== "42703") throw error;
     await client.query(
