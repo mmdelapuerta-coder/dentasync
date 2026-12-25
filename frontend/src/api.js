@@ -269,11 +269,18 @@ export const api = {
     data.append("file", file);
     return request("/patient/uploads/hmo-authorization", { method: "POST", body: data });
   },
-  uploadMedicalDocument: (file, category, description) => {
+  acceptDocumentUploadConsent: () =>
+    request("/patient/consents/document-upload", {
+      method: "POST",
+      body: { accepted: true },
+      silent: true,
+    }),
+  uploadMedicalDocument: (file, category, description, consentId) => {
     const data = new FormData();
     data.append("file", file);
     if (category) data.append("category", category);
     if (description) data.append("description", description);
+    if (consentId) data.append("consentId", consentId);
     return request("/patient/uploads/medical-document", { method: "POST", body: data, silent: true });
   },
   removeMedicalDocument: (documentId) =>

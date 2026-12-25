@@ -53,6 +53,7 @@ const { attachDentalAuthorizationRoutes } = require("./dentalAuthorization");
 const prescriptions = require("../services/prescriptions");
 const { loadApprovedClinicCatalog, resolveCatalog } = require("../services/approvedClinicCatalog");
 const medicalDocuments = require("../services/medicalDocuments");
+const documentUploadConsent = require("../services/documentUploadConsent");
 const appointmentLifecycle = require("../services/appointmentLifecycle");
 const { writeAdminAudit } = require("../services/adminAudit");
 const { recordQueueStatusEvent } = require("../services/queueStatusHistory");
@@ -1359,6 +1360,19 @@ function createPatientPortalRouter({
         }
       }
 
+      try {
+        await documentUploadConsent.linkConsentToAppointment(db, {
+          patientId: userId,
+          appointmentId: savedAppointment.id,
+          consentId: req.body?.consentId || req.body?.documentUploadConsentId || null,
+          documentId: medicalDocumentId || null,
+        });
+      } catch (consentLinkError) {
+        if (consentLinkError?.code !== "42P01" && consentLinkError?.code !== "42703") {
+          console.warn("Unable to link document-upload consent to appointment:", consentLinkError.message);
+        }
+      }
+
       await insertPatientNotification(db, {
         userId,
         type: "appointment",
@@ -2219,7 +2233,48 @@ function createPatientPortalRouter({
     }
   });
 
+  router.post("/consents/document-upload", async (req, res) => {
+    if (req.body?.accepted !== true && String(req.body?.accepted || "").toLowerCase() !== "true") {
+      return res.status(400).json({
+        message: "Check the authorization box to continue, or book without uploading documents.",
+      });
+    }
+    try {
+      const consent = await documentUploadConsent.recordAcceptedConsent(db, {
+        patientId: userIdFor(req),
+        actor: {
+          actorId: userIdFor(req),
+          actorName: req.user?.fullName || req.user?.name || "Patient",
+          actorRole: "patient",
+        },
+      });
+      return res.status(201).json({
+        consent,
+        message: "Document-upload authorization recorded. You may attach an optional supporting file.",
+      });
+    } catch (error) {
+      if (error?.code === "42P01") {
+        return res.status(503).json({
+          message: "Document-upload consent is not available yet. Ask the clinic to apply the latest migrations.",
+        });
+      }
+      console.error("Document-upload consent error:", error.message);
+      return res.status(500).json({ message: "Unable to record document-upload authorization." });
+    }
+  });
+
   router.post("/uploads/medical-document", medicalUpload.single("file"), async (req, res) => {
+    const consentId = req.body?.consentId || req.body?.documentUploadConsentId || req.get("x-document-upload-consent-id");
+    try {
+      await documentUploadConsent.requireAcceptedConsent(db, {
+        patientId: userIdFor(req),
+        consentId,
+      });
+    } catch (consentError) {
+      if (req.file?.path) fs.unlink(req.file.path, () => {});
+      return res.status(consentError.status || 403).json({ message: consentError.message });
+    }
+
     try {
       medicalDocuments.validateMedicalUpload(req.file);
     } catch (validationError) {
@@ -2283,6 +2338,17 @@ function createPatientPortalRouter({
         entityId: documentId,
       });
       rememberPatientUpload(req.file);
+      try {
+        await documentUploadConsent.attachDocumentToConsent(db, {
+          patientId: userId,
+          consentId,
+          documentId,
+        });
+      } catch (consentAttachError) {
+        if (consentAttachError?.code !== "42P01" && consentAttachError?.code !== "42703") {
+          console.warn("Unable to attach document id to consent:", consentAttachError.message);
+        }
+      }
 
       return res.status(201).json({
         message: "Dental document saved for your dentist to review.",

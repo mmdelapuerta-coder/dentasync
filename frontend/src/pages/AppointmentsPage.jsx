@@ -17,6 +17,7 @@ import {
 import { api } from "../api";
 import { EmptyState, ErrorState, LoadingState, SectionHeading } from "../components/UI";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { PatientDocumentConsentModal } from "../components/PatientDocumentConsentModal";
 import { RescheduleAppointmentModal } from "../components/RescheduleAppointmentModal";
 import {
   canManageAppointment,
@@ -487,7 +488,12 @@ export function AppointmentsPage() {
   const [medicalUploadError, setMedicalUploadError] = useState("");
   const [medicalUploadSuccess, setMedicalUploadSuccess] = useState("");
   const [medicalUploading, setMedicalUploading] = useState(false);
+  const [documentConsentOpen, setDocumentConsentOpen] = useState(false);
+  const [documentConsentChecked, setDocumentConsentChecked] = useState(false);
+  const [documentConsentId, setDocumentConsentId] = useState("");
+  const [documentConsentBusy, setDocumentConsentBusy] = useState(false);
   const medicalFileInputRef = useRef(null);
+  const documentUploadAuthorized = Boolean(documentConsentId);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [rescheduleTarget, setRescheduleTarget] = useState(null);
@@ -863,8 +869,56 @@ export function AppointmentsPage() {
     setVisitSummaryOpen(false);
   }
 
+  function resetDocumentConsent() {
+    setDocumentConsentOpen(false);
+    setDocumentConsentChecked(false);
+    setDocumentConsentId("");
+    setDocumentConsentBusy(false);
+  }
+
+  function openDocumentConsent() {
+    setDocumentConsentChecked(false);
+    setDocumentConsentOpen(true);
+    setMedicalUploadError("");
+  }
+
+  async function agreeDocumentConsent() {
+    if (!documentConsentChecked || documentConsentBusy) return;
+    setDocumentConsentBusy(true);
+    setMedicalUploadError("");
+    try {
+      const response = await api.acceptDocumentUploadConsent();
+      setDocumentConsentId(response.consent?.id || "");
+      setDocumentConsentOpen(false);
+      setDocumentConsentChecked(false);
+    } catch (consentError) {
+      setMedicalUploadError(consentError.message || "Unable to record authorization.");
+    } finally {
+      setDocumentConsentBusy(false);
+    }
+  }
+
+  function declineDocumentConsent() {
+    if (documentConsentBusy) return;
+    setDocumentConsentOpen(false);
+    setDocumentConsentChecked(false);
+  }
+
+  function requestDocumentUploadAccess() {
+    if (documentUploadAuthorized) {
+      medicalFileInputRef.current?.click();
+      return;
+    }
+    openDocumentConsent();
+  }
+
   async function uploadMedicalDocument(file) {
     if (!file) return;
+    if (!documentConsentId) {
+      setMedicalUploadError("Authorize document upload before attaching a file, or continue booking without one.");
+      openDocumentConsent();
+      return;
+    }
     setMedicalUploadError("");
     setMedicalUploadSuccess("");
     if (!medicalDocumentType) {
@@ -884,7 +938,7 @@ export function AppointmentsPage() {
     }
     setMedicalUploading(true);
     try {
-      const response = await api.uploadMedicalDocument(file, medicalDocumentType, description);
+      const response = await api.uploadMedicalDocument(file, medicalDocumentType, description, documentConsentId);
       setMedicalDocument({
         ...response.document,
         name: response.document?.name || description,
@@ -965,6 +1019,7 @@ export function AppointmentsPage() {
         forPatientUserId: form.forPatientUserId || undefined,
         authorizationDocumentId,
         medicalDocumentId: medicalDocument?.id || undefined,
+        consentId: documentConsentId || undefined,
       });
       setSuccess(
         `${response.appointment.treatment} was submitted for ${displayDate(response.appointment.date)}.`
@@ -987,8 +1042,10 @@ export function AppointmentsPage() {
       setMedicalDocument(null);
       setPendingMedicalFile(null);
       setMedicalDocumentType("");
+      setMedicalDocumentDescription("");
       setMedicalUploadError("");
       setMedicalUploadSuccess("");
+      resetDocumentConsent();
       setVisitSummaryOpen(false);
       setBookingStep(1);
       await load();
@@ -1683,15 +1740,26 @@ export function AppointmentsPage() {
                 <span className="eyebrow">Optional</span>
                 <strong>Dental documents</strong>
               </summary>
-              <section className="booking-medical-docs">
+              <section className={`booking-medical-docs${documentUploadAuthorized ? "" : " is-locked"}`}>
                 <p>
                   Upload a supporting file for your dentist if you already have one. PDF, JPG, or PNG — up to 5 MB.
+                  This step is optional — you can finish booking without attaching a file.
                 </p>
+                {!documentUploadAuthorized ? (
+                  <p className="booking-consent-hint" role="status">
+                    Document upload stays locked until you agree to the Patient Consent and Authorization notice.
+                  </p>
+                ) : (
+                  <p className="booking-consent-hint booking-consent-hint--ok" role="status">
+                    Authorization recorded. You may attach one supporting file, or skip this step.
+                  </p>
+                )}
                 <div className="booking-medical-docs__fields">
                   <label className="field booking-medical-docs__type">
                     <span>Document Type</span>
                     <select
                       value={medicalDocumentType}
+                      disabled={!documentUploadAuthorized}
                       onChange={(event) => {
                         const nextType = event.target.value;
                         const next = medicalDocumentTypes.find((item) => item.id === nextType);
@@ -1718,6 +1786,7 @@ export function AppointmentsPage() {
                     <span>Document description</span>
                     <input
                       value={medicalDocumentDescription}
+                      disabled={!documentUploadAuthorized}
                       onChange={(event) => {
                         setMedicalUploadError("");
                         setMedicalDocumentDescription(event.target.value);
@@ -1732,6 +1801,7 @@ export function AppointmentsPage() {
                   className="booking-medical-docs__input"
                   type="file"
                   accept=".pdf,image/jpeg,image/png,.jpg,.jpeg,.png"
+                  disabled={!documentUploadAuthorized}
                   onChange={(event) => {
                     const file = event.target.files?.[0] || null;
                     setPendingMedicalFile(file);
@@ -1743,15 +1813,20 @@ export function AppointmentsPage() {
                   <button
                     type="button"
                     className="button button--secondary"
-                    disabled={medicalUploading}
-                    onClick={() => medicalFileInputRef.current?.click()}
+                    disabled={medicalUploading || documentConsentBusy}
+                    onClick={requestDocumentUploadAccess}
                   >
-                    <FileText size={16} /> {pendingMedicalFile ? "Change file" : "Choose file"}
+                    <FileText size={16} />{" "}
+                    {documentUploadAuthorized
+                      ? pendingMedicalFile
+                        ? "Change file"
+                        : "Choose file"
+                      : "Review consent to upload"}
                   </button>
                   <button
                     type="button"
                     className="button button--primary"
-                    disabled={medicalUploading || !pendingMedicalFile}
+                    disabled={medicalUploading || !pendingMedicalFile || !documentUploadAuthorized}
                     onClick={() => uploadMedicalDocument(pendingMedicalFile)}
                   >
                     <FileUp size={16} /> {medicalUploading ? "Uploading…" : "Upload"}
@@ -1943,6 +2018,14 @@ export function AppointmentsPage() {
             )
           : null}
       </form>
+      <PatientDocumentConsentModal
+        open={documentConsentOpen}
+        checked={documentConsentChecked}
+        onCheckedChange={setDocumentConsentChecked}
+        onAgree={agreeDocumentConsent}
+        onDecline={declineDocumentConsent}
+        busy={documentConsentBusy}
+      />
     </div>
   );
 }

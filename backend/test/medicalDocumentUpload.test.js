@@ -75,7 +75,7 @@ async function listen(app) {
 
 async function startPatientPortal({ userId = "patient-1", role = "patient", documents = [] } = {}) {
   const uploadDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "dentasync-medical-"));
-  const store = { documents, appointments: [] };
+  const store = { documents, appointments: [], consents: [] };
   const app = express();
   app.use(express.json());
   app.use(
@@ -83,6 +83,58 @@ async function startPatientPortal({ userId = "patient-1", role = "patient", docu
     createPatientPortalRouter({
       db: {
         async query(sql, params = []) {
+          if (
+            /^\s*(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)\b/i.test(sql) ||
+            sql.includes("INSERT INTO admin_portal_audit_logs")
+          ) {
+            return { rows: [{}] };
+          }
+          if (sql.includes("INSERT INTO patient_document_upload_consents")) {
+            const row = {
+              id: params[0],
+              patient_id: params[1],
+              appointment_id: null,
+              document_id: null,
+              consent_status: "accepted",
+              consented_at: new Date().toISOString(),
+              consent_version: params[2],
+              purpose: params[3],
+            };
+            store.consents.push(row);
+            return { rows: [row] };
+          }
+          if (sql.includes("FROM patient_document_upload_consents") && sql.includes("consent_status = 'accepted'")) {
+            const [id, owner] = params;
+            return {
+              rows: store.consents.filter(
+                (row) => row.id === id && String(row.patient_id) === String(owner) && row.consent_status === "accepted"
+              ),
+            };
+          }
+          if (sql.includes("UPDATE patient_document_upload_consents") && sql.includes("SET appointment_id")) {
+            const appointmentId = params[0];
+            const documentId = params[1];
+            const owner = params[2];
+            const consentId = params[4];
+            const row = store.consents.find(
+              (item) =>
+                String(item.patient_id) === String(owner) &&
+                item.appointment_id == null &&
+                (!consentId || item.id === consentId)
+            );
+            if (row) {
+              row.appointment_id = appointmentId;
+              if (documentId) row.document_id = documentId;
+            }
+            return { rows: row ? [row] : [] };
+          }
+          if (sql.includes("UPDATE patient_document_upload_consents") && sql.includes("SET document_id")) {
+            const row = store.consents.find(
+              (item) => item.id === params[0] && String(item.patient_id) === String(params[2])
+            );
+            if (row && params[1]) row.document_id = row.document_id || params[1];
+            return { rows: row ? [row] : [] };
+          }
           if (
             sql.includes("FROM admin_portal_settings") ||
             sql.includes("FROM clinic_schedule") ||
@@ -324,12 +376,23 @@ async function startDentistPortal({
   };
 }
 
-async function postFile(url, { name, type, bytes, category = "medical_clearance", description } = {}) {
+async function postFile(url, { name, type, bytes, category = "medical_clearance", description, consentId } = {}) {
   const form = new FormData();
   form.append("file", new Blob([bytes], { type }), name);
   if (category) form.append("category", category);
   if (description) form.append("description", description);
+  if (consentId) form.append("consentId", consentId);
   return fetch(url, { method: "POST", body: form });
+}
+
+async function acceptConsent(portal) {
+  const response = await fetch(`${portal.url}/consents/document-upload`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ accepted: true }),
+  });
+  const body = await response.json();
+  return { status: response.status, body, consentId: body.consent?.id };
 }
 
 test("validateMedicalUpload accepts PDF JPEG and PNG and rejects spoofed files", () => {
@@ -397,10 +460,12 @@ test("resolveStoredPath never leaves the upload directory", () => {
 test("patient medical upload stores the file under a generated name", async () => {
   const portal = await startPatientPortal();
   try {
+    const { consentId } = await acceptConsent(portal);
     const response = await postFile(`${portal.url}/uploads/medical-document`, {
       name: "physician-clearance.pdf",
       type: "application/pdf",
       bytes: PDF_BYTES,
+      consentId,
     });
     assert.equal(response.status, 201);
     const body = await response.json();
@@ -424,11 +489,13 @@ test("patient medical upload stores the file under a generated name", async () =
 test("patient medical upload requires a document type", async () => {
   const portal = await startPatientPortal();
   try {
+    const { consentId } = await acceptConsent(portal);
     const response = await postFile(`${portal.url}/uploads/medical-document`, {
       name: "physician-clearance.pdf",
       type: "application/pdf",
       bytes: PDF_BYTES,
       category: "",
+      consentId,
     });
     assert.equal(response.status, 400);
     assert.match((await response.json()).message, /document type/i);
@@ -441,16 +508,19 @@ test("patient medical upload requires a document type", async () => {
 test("patient medical upload accepts JPEG and PNG", async () => {
   const portal = await startPatientPortal();
   try {
+    const { consentId } = await acceptConsent(portal);
     const jpeg = await postFile(`${portal.url}/uploads/medical-document`, {
       name: "clearance.jpg",
       type: "image/jpeg",
       bytes: JPEG_BYTES,
+      consentId,
     });
     assert.equal(jpeg.status, 201);
     const png = await postFile(`${portal.url}/uploads/medical-document`, {
       name: "clearance.png",
       type: "image/png",
       bytes: PNG_BYTES,
+      consentId,
     });
     assert.equal(png.status, 201);
   } finally {
@@ -461,10 +531,12 @@ test("patient medical upload accepts JPEG and PNG", async () => {
 test("patient medical upload rejects unsupported and tampered files", async () => {
   const portal = await startPatientPortal();
   try {
+    const { consentId } = await acceptConsent(portal);
     const exe = await postFile(`${portal.url}/uploads/medical-document`, {
       name: "payload.exe",
       type: "application/octet-stream",
       bytes: Buffer.from("MZ"),
+      consentId,
     });
     assert.equal(exe.status, 400);
 
@@ -472,6 +544,7 @@ test("patient medical upload rejects unsupported and tampered files", async () =
       name: "clearance.pdf",
       type: "application/pdf",
       bytes: Buffer.from("<html><script>alert(1)</script></html>"),
+      consentId,
     });
     assert.equal(spoofed.status, 400);
     assert.match((await spoofed.json()).message, /not a valid PDF/);
@@ -510,12 +583,14 @@ test("HMO authorization upload accepts a valid PDF and rejects renamed mismatche
 test("patient medical upload rejects oversized files", async () => {
   const portal = await startPatientPortal();
   try {
+    const { consentId } = await acceptConsent(portal);
     const oversized = Buffer.alloc(medicalDocuments.MAX_UPLOAD_BYTES + 16, 0x41);
     oversized.set(Buffer.from("%PDF-1.4"), 0);
     const response = await postFile(`${portal.url}/uploads/medical-document`, {
       name: "huge.pdf",
       type: "application/pdf",
       bytes: oversized,
+      consentId,
     });
     assert.equal(response.status, 400);
     assert.match((await response.json()).message, /5 MB/i);
@@ -549,10 +624,12 @@ test("booking without a medical document still creates the appointment", async (
 test("booking links an owned medical document to the appointment", async () => {
   const portal = await startPatientPortal();
   try {
+    const { consentId } = await acceptConsent(portal);
     const upload = await postFile(`${portal.url}/uploads/medical-document`, {
       name: "clearance.pdf",
       type: "application/pdf",
       bytes: PDF_BYTES,
+      consentId,
     });
     const document = (await upload.json()).document;
     const response = await fetch(`${portal.url}/appointments`, {
@@ -564,11 +641,15 @@ test("booking links an owned medical document to the appointment", async () => {
         appointmentTime: "10:00",
         coverageType: "self_pay",
         medicalDocumentId: document.id,
+        consentId,
       }),
     });
     assert.equal(response.status, 201);
-    assert.equal(portal.store.documents[0].appointment_id, 88);
+    const appointmentId = (await response.json()).appointment.id;
+    assert.equal(portal.store.documents[0].appointment_id, appointmentId);
     assert.equal(portal.store.documents[0].user_id, "patient-1");
+    assert.equal(portal.store.consents[0].appointment_id, appointmentId);
+    assert.equal(portal.store.consents[0].consent_status, "accepted");
   } finally {
     await portal.close();
   }
@@ -577,12 +658,14 @@ test("booking links an owned medical document to the appointment", async () => {
 test("patient medical upload stores the description the dentist will see", async () => {
   const portal = await startPatientPortal();
   try {
+    const { consentId } = await acceptConsent(portal);
     const response = await postFile(`${portal.url}/uploads/medical-document`, {
       name: "scan.pdf",
       type: "application/pdf",
       bytes: PDF_BYTES,
       category: "medical_clearance",
       description: "Medical Clearance",
+      consentId,
     });
     assert.equal(response.status, 201);
     const body = await response.json();
@@ -590,6 +673,71 @@ test("patient medical upload stores the description the dentist will see", async
     assert.equal(body.document.filename, "scan.pdf");
     assert.equal(portal.store.documents[0].category, "Medical Clearance");
     assert.equal(portal.store.documents[0].user_id, "patient-1");
+  } finally {
+    await portal.close();
+  }
+});
+
+test("direct medical upload without accepted consent is rejected", async () => {
+  const portal = await startPatientPortal();
+  try {
+    const response = await postFile(`${portal.url}/uploads/medical-document`, {
+      name: "clearance.pdf",
+      type: "application/pdf",
+      bytes: PDF_BYTES,
+    });
+    assert.equal(response.status, 403);
+    assert.match((await response.json()).message, /Authorize document upload/i);
+    assert.equal(portal.store.documents.length, 0);
+  } finally {
+    await portal.close();
+  }
+});
+
+test("declining consent does not record authorization or allow upload", async () => {
+  const portal = await startPatientPortal();
+  try {
+    const declined = await fetch(`${portal.url}/consents/document-upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accepted: false }),
+    });
+    assert.equal(declined.status, 400);
+    assert.equal(portal.store.consents.length, 0);
+    const response = await postFile(`${portal.url}/uploads/medical-document`, {
+      name: "clearance.pdf",
+      type: "application/pdf",
+      bytes: PDF_BYTES,
+    });
+    assert.equal(response.status, 403);
+  } finally {
+    await portal.close();
+  }
+});
+
+test("accepted consent then booking without a file still creates the appointment", async () => {
+  const portal = await startPatientPortal();
+  try {
+    const { status, consentId } = await acceptConsent(portal);
+    assert.equal(status, 201);
+    assert.equal(portal.store.consents[0].consent_version, "v1.0");
+    assert.equal(portal.store.consents[0].purpose, "appointment_supporting_document_upload");
+    const response = await fetch(`${portal.url}/appointments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        serviceId: "cleaning",
+        appointmentDate: "2099-12-19",
+        appointmentTime: "13:00",
+        coverageType: "self_pay",
+        consentId,
+      }),
+    });
+    const booked = await response.json();
+    assert.equal(response.status, 201, booked.message || JSON.stringify(booked));
+    assert.equal(portal.store.appointments.length, 1);
+    assert.equal(portal.store.documents.length, 0);
+    assert.equal(portal.store.consents[0].appointment_id, booked.appointment.id);
   } finally {
     await portal.close();
   }
