@@ -325,7 +325,7 @@ const documentSyncCleanupJob = createDocumentSyncCleanupJob({
 });
 const backupScheduleJob = createBackupScheduleJob({ db });
 const unproceededAppointmentJob = createUnproceededAppointmentCancelJob({ db });
-const { createQueueDayClosureJob } = require("./services/queueDayClosure");
+const { applyQueueDayClosureSchema, createQueueDayClosureJob } = require("./services/queueDayClosure");
 const queueDayClosureJob = createQueueDayClosureJob({ db });
 const queueSmsJob = clinicSms.createQueueSmsJob();
 
@@ -388,8 +388,15 @@ if (require.main === module) {
     documentSyncCleanupJob.start();
     backupScheduleJob.start();
     unproceededAppointmentJob.start();
-    queueDayClosureJob.start();
     queueSmsJob.start();
+    applyQueueDayClosureSchema(db)
+      .then((result) => {
+        console.log(`Queue day closure schema ready (${result.file}).`);
+        queueDayClosureJob.start();
+      })
+      .catch((error) => {
+        console.error("Queue day closure schema apply failed:", error.message);
+      });
     applyPrescriptionSchema(db)
       .then(() => applyPrescriptionBranchSchema(db))
       .then(() => console.log("Prescription tables ready (CREATE IF NOT EXISTS)."))

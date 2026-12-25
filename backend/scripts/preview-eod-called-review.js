@@ -11,7 +11,6 @@ const ELIGIBLE_SQL = `
     queue.id,
     queue.token,
     queue.status,
-    queue.called_at,
     queue.serving_started_at,
     queue.branch_id,
     (queue.checked_in_at AT TIME ZONE $1)::date AS visit_date,

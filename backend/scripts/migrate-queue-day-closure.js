@@ -3,13 +3,11 @@
 const fs = require("fs");
 const path = require("path");
 const db = require("../db");
+const { applyQueueDayClosureSchema } = require("../services/queueDayClosure");
 
 async function migrate() {
-  const files = ["062_queue_day_closure.sql", "063_queue_eod_cancelled.sql", "064_queue_called_review.sql"];
-  for (const name of files) {
-    await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", name), "utf8"));
-    console.log(`Applied migrations/${name}`);
-  }
+  const result = await applyQueueDayClosureSchema(db);
+  console.log(`Applied migrations/${result.file} (idempotent 062+063+064 final state).`);
   console.log(
     "At 6:00 PM Asia/Manila, leftover Waiting and Called visits cancel; leftover In Treatment goes to dentist review."
   );

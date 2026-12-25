@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node scripts/run-start.js",
     "start:backend": "node scripts/run-start.js",
-    "start:prod": "node server.js",
+    "start:prod": "node scripts/migrate-queue-day-closure.js && node server.js",
     "test": "node --test",
     "migrate:users": "node scripts/migrate-users.js",
     "migrate:otp": "node scripts/migrate-otp.js",
@@ -66,6 +66,8 @@
     "migrate:hmo-verification:rollback": "node scripts/migrate-hmo-verification.js --rollback",
     "migrate:queue-day-closure": "node scripts/migrate-queue-day-closure.js",
     "migrate:queue-day-closure:rollback": "node scripts/migrate-queue-day-closure.js --rollback",
+    "backfill:queue-day-closure": "node scripts/backfill-queue-day-closure-history.js --dry-run",
+    "backfill:queue-day-closure:apply": "node scripts/backfill-queue-day-closure-history.js --apply",
     "migrate:appointment-booking-services": "node scripts/migrate-appointment-booking-services.js",
     "migrate:appointment-booking-services:rollback": "node scripts/migrate-appointment-booking-services.js --rollback",
     "migrate:queue-sms-called-approaching": "node scripts/migrate-queue-sms-called-approaching.js",

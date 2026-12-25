@@ -48,10 +48,9 @@ function isClosingDue(isoDate, hours, now = new Date()) {
 }
 
 async function applyQueueDayClosureSchema(db) {
-  for (const name of ["062_queue_day_closure.sql", "063_queue_eod_cancelled.sql", "064_queue_called_review.sql"]) {
-    await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", name), "utf8"));
-  }
-  return { file: "064_queue_called_review.sql" };
+  const file = "066_queue_eod_schema_idempotent.sql";
+  await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", file), "utf8"));
+  return { file };
 }
 
 async function listCloseableBranches(db) {
@@ -236,6 +235,101 @@ async function closeDueQueueDays(db, now = new Date(), { lookbackDays = LOOKBACK
     skipped: false,
     closed: results.reduce((sum, row) => sum + row.updated, 0),
     results,
+  };
+}
+
+const HISTORICAL_OPEN_SQL = `
+  SELECT
+    queue.id,
+    queue.token,
+    queue.status,
+    queue.branch_id,
+    queue.appointment_id,
+    queue.serving_started_at,
+    ((queue.checked_in_at AT TIME ZONE $1)::date)::text AS visit_date,
+    CASE
+      WHEN queue.status = 'dentist' OR queue.serving_started_at IS NOT NULL THEN 'needs_review'
+      WHEN queue.status IN ('checked_in', 'waiting', 'preparing', 'called') THEN 'cancelled'
+      ELSE NULL
+    END AS proposed_status
+  FROM patient_portal_queue_entries AS queue
+  WHERE queue.status IN ('checked_in', 'waiting', 'preparing', 'called', 'dentist')
+    AND (queue.checked_in_at AT TIME ZONE $1)::date < $2::date
+  ORDER BY visit_date, queue.id
+`;
+
+function summarizeHistoricalPreview(rows) {
+  const byStatus = {};
+  const byProposed = { cancelled: 0, needs_review: 0 };
+  for (const row of rows) {
+    const status = String(row.status || "");
+    byStatus[status] = (byStatus[status] || 0) + 1;
+    const proposed = String(row.proposed_status || "");
+    if (proposed === "cancelled" || proposed === "needs_review") {
+      byProposed[proposed] += 1;
+    }
+  }
+  return {
+    eligibleOpen: rows.length,
+    byCurrentStatus: byStatus,
+    proposedCancel: byProposed.cancelled,
+    proposedNeedsReview: byProposed.needs_review,
+  };
+}
+
+async function previewHistoricalOpenQueue(db, now = new Date()) {
+  const tz = process.env.CLINIC_TIMEZONE || "Asia/Manila";
+  const today = clinicSchedule.clinicTodayYmd(now);
+  const result = await db.query(HISTORICAL_OPEN_SQL, [tz, today]);
+  return {
+    today,
+    timezone: tz,
+    lookbackDaysUnchanged: LOOKBACK_DAYS,
+    rows: result.rows,
+    ...summarizeHistoricalPreview(result.rows),
+  };
+}
+
+async function backfillHistoricalQueueDays(db, now = new Date(), { dryRun = true } = {}) {
+  const preview = await previewHistoricalOpenQueue(db, now);
+  if (dryRun) {
+    return { dryRun: true, closed: 0, results: [], ...preview };
+  }
+
+  const dates = [...new Set(preview.rows.map((row) => String(row.visit_date).slice(0, 10)))].sort();
+  const branches = await listCloseableBranches(db);
+  const results = [];
+  for (const branchId of branches) {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock($1, $2)", [ADVISORY_LOCK_NS, branchId]);
+      for (const operatingDate of dates) {
+        results.push(await closeBranchOperatingDate(client, { branchId, operatingDate, now }));
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // ignore
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  const after = await previewHistoricalOpenQueue(db, now);
+  return {
+    dryRun: false,
+    closed: results.reduce((sum, row) => sum + row.updated, 0),
+    results,
+    before: summarizeHistoricalPreview(preview.rows),
+    remainingOpen: after.eligibleOpen,
+    today: preview.today,
+    timezone: preview.timezone,
+    lookbackDaysUnchanged: LOOKBACK_DAYS,
   };
 }
 
@@ -494,6 +588,8 @@ module.exports = {
   applyQueueDayClosureSchema,
   closeDueQueueDays,
   closeBranchOperatingDate,
+  previewHistoricalOpenQueue,
+  backfillHistoricalQueueDays,
   finalizeNeedsReviewVisit,
   createQueueDayClosureJob,
 };

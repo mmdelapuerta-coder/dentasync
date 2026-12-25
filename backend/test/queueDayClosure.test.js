@@ -44,6 +44,9 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
     applyQueueDayClosureSchema,
     closeDueQueueDays,
     closeBranchOperatingDate,
+    previewHistoricalOpenQueue,
+    backfillHistoricalQueueDays,
+    LOOKBACK_DAYS,
     finalizeNeedsReviewVisit,
     END_OF_DAY_CANCEL_REASON,
   } = require("../services/queueDayClosure");
@@ -107,6 +110,18 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
   await branchCheckIn.applyBranchCheckInSchema(db);
   await db.query(fs.readFileSync(path.join(__dirname, "..", "migrations", "042_appointment_lifecycle.sql"), "utf8"));
   await applyQueueDayClosureSchema(db);
+  await applyQueueDayClosureSchema(db);
+  const statusCheck = await db.query(
+    `SELECT pg_get_constraintdef(oid) AS def
+     FROM pg_constraint
+     WHERE conrelid = 'patient_portal_queue_entries'::regclass
+       AND conname = 'patient_portal_queue_entries_status_check'`
+  );
+  assert.match(statusCheck.rows[0].def, /needs_review/);
+  assert.match(statusCheck.rows[0].def, /cancelled/);
+  assert.match(statusCheck.rows[0].def, /called/);
+  const closures = await db.query(`SELECT to_regclass('public.clinic_queue_day_closures') AS name`);
+  assert.equal(closures.rows[0].name, "clinic_queue_day_closures");
 
   const main = await db.query(`SELECT id FROM clinic_branches WHERE is_main`);
   const other = await db.query(
@@ -627,4 +642,46 @@ test("end-of-day queue closure and dentist review", { timeout: 120000 }, async (
     [reviewAppointment.rows[0].id]
   );
   assert.equal(completedAppointment.rows[0].status, "completed");
+
+  const ancientWaiting = await insertQueue({
+    status: "waiting",
+    token: "A-OLD-W",
+    at: manilaInstant("2026-10-21", "09:00"),
+    userId: patientB,
+  });
+  const ancientChair = await insertQueue({
+    status: "dentist",
+    token: "A-OLD-D",
+    at: manilaInstant("2026-10-21", "10:00"),
+    userId: patient,
+  });
+  const recurringMiss = await closeDueQueueDays(db, manilaInstant(day, "18:50"));
+  const stillAncient = await db.query(
+    `SELECT id, status FROM patient_portal_queue_entries WHERE id = ANY($1::bigint[])`,
+    [[ancientWaiting.id, ancientChair.id]]
+  );
+  const ancientById = Object.fromEntries(stillAncient.rows.map((row) => [String(row.id), row.status]));
+  assert.equal(LOOKBACK_DAYS, 14);
+  assert.equal(
+    ancientById[String(ancientWaiting.id)],
+    "waiting",
+    "recurring 14-day job must not close October leftovers"
+  );
+  assert.equal(ancientById[String(ancientChair.id)], "dentist");
+  const dry = await backfillHistoricalQueueDays(db, manilaInstant(day, "18:51"), { dryRun: true });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.closed, 0);
+  assert.ok(dry.proposedCancel >= 1);
+  assert.ok(dry.proposedNeedsReview >= 1);
+  const applied = await backfillHistoricalQueueDays(db, manilaInstant(day, "18:52"), { dryRun: false });
+  assert.ok(applied.closed >= 2);
+  const afterAncient = await db.query(
+    `SELECT id, status FROM patient_portal_queue_entries WHERE id = ANY($1::bigint[])`,
+    [[ancientWaiting.id, ancientChair.id]]
+  );
+  const afterById = Object.fromEntries(afterAncient.rows.map((row) => [String(row.id), row.status]));
+  assert.equal(afterById[String(ancientWaiting.id)], "cancelled");
+  assert.equal(afterById[String(ancientChair.id)], "needs_review");
+  const dryAgain = await backfillHistoricalQueueDays(db, manilaInstant(day, "18:53"), { dryRun: false });
+  assert.equal(dryAgain.remainingOpen, 0);
 });
