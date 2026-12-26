@@ -2189,14 +2189,14 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
 
           <section
             ref={filesSectionRef}
-            className={`glass-card dentist-medical-docs dentist-xray-section uploaded-files-folder ${
+            className={`glass-card clinical-docs dentist-medical-docs dentist-xray-section uploaded-files-folder ${
               filesOpen ? "is-open" : ""
             }`}
           >
             <div className="dentist-xray-section__header uploaded-files-folder__heading">
               <div className="dentist-xray-section__title">
                 <span className="dentist-xray-section__icon" aria-hidden="true">
-                  <ScanLine size={20} />
+                  <FolderOpen size={20} />
                 </span>
                 <div>
                   <span className="eyebrow">Clinical records</span>
@@ -2278,11 +2278,11 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                             <td data-label="File name">
                               <strong className="dental-docs-table__name" title={document.filename || document.name || "Uploaded file"}>{document.filename || document.name || "Uploaded file"}</strong>
                             </td>
-                            <td data-label="Type">{document.category || xrayFileType(document) || "Supporting Document"}</td>
+                            <td data-label="Type"><span className="clinical-docs__type">{document.category || xrayFileType(document) || "Supporting Document"}</span></td>
                             <td data-label="Source">{documentSourceBadge(document)}</td>
                             <td data-label="Uploaded">{formatXrayUploaded(document)}</td>
                             <td data-label="Retention review">
-                              <span>{document.retentionLabel || "Active"}</span>
+                              <span className="clinical-docs__status">{document.retentionLabel || "Active"}</span>
                               <p className="muted-copy dentist-xray-file__details">
                                 {document.retentionReviewAt
                                   ? new Intl.DateTimeFormat("en-US", { dateStyle: "medium" }).format(
