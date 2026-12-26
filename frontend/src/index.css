@@ -3980,11 +3980,54 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   white-space: nowrap;
 }
 
-.staff-record-payments__table th:nth-child(1) { width: 34%; }
+.staff-record-payments__table th:nth-child(1) { width: 26%; }
 .staff-record-payments__table th:nth-child(2),
-.staff-record-payments__table th:nth-child(3) { width: 16%; }
-.staff-record-payments__table th:nth-child(4) { width: 16%; }
-.staff-record-payments__table th:nth-child(5) { width: 18%; }
+.staff-record-payments__table th:nth-child(3) { width: 15%; }
+.staff-record-payments__table th:nth-child(4) { width: 15%; }
+.staff-record-payments__table th:nth-child(5) { width: 16%; }
+.staff-record-payments__table th:nth-child(6) { width: 13%; text-align: right; }
+
+.staff-record-payments__table td:nth-child(6) {
+  text-align: right;
+}
+
+.staff-record-payments__edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border-radius: 999px;
+}
+
+.staff-payment-editor {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.staff-payment-editor__grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+
+.staff-payment-editor__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 0.35rem;
+}
+
+@media (max-width: 720px) {
+  .staff-payment-editor__grid {
+    grid-template-columns: 1fr;
+  }
+  .staff-payment-editor__actions {
+    flex-direction: column-reverse;
+  }
+  .staff-payment-editor__actions .button {
+    width: 100%;
+    justify-content: center;
+  }
+}
 
 .staff-record-payments__table tbody tr {
   transition: background 0.15s ease;

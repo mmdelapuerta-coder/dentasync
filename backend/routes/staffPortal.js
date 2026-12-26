@@ -3253,18 +3253,29 @@ function createStaffPortalRouter({
     if (!invoiceId) {
       return res.status(400).json({ message: "A valid invoice ID is required." });
     }
-    const amountPaid =
-      req.body?.amountPaid === undefined || req.body?.amountPaid === null || req.body?.amountPaid === ""
-        ? null
-        : Number(req.body.amountPaid);
+    const hasAmount = req.body?.amount !== undefined && req.body?.amount !== null && req.body?.amount !== "";
+    const hasPaid = req.body?.amountPaid !== undefined && req.body?.amountPaid !== null && req.body?.amountPaid !== "";
+    const amount = hasAmount ? Number(req.body.amount) : null;
+    const amountPaid = hasPaid ? Number(req.body.amountPaid) : null;
     const paymentStatus = stringValue(req.body?.paymentStatus, 40)?.toLowerCase();
     const notes = stringValue(req.body?.notes, 2000);
+    const serviceName = req.body?.serviceName === undefined ? null : stringValue(req.body.serviceName, 160);
+    const invoiceDate = req.body?.invoiceDate === undefined ? null : stringValue(req.body.invoiceDate, 10);
 
-    if (amountPaid !== null && (!Number.isFinite(amountPaid) || amountPaid < 0)) {
-      return res.status(400).json({ message: "amountPaid must be zero or greater." });
+    if (hasAmount && (!Number.isFinite(amount) || amount < 0)) {
+      return res.status(400).json({ message: "Amount must be zero or greater." });
+    }
+    if (hasPaid && (!Number.isFinite(amountPaid) || amountPaid < 0)) {
+      return res.status(400).json({ message: "Paid amount must be zero or greater." });
     }
     if (paymentStatus && !PAYMENT_STATUSES.has(paymentStatus)) {
       return res.status(400).json({ message: "Invalid payment status." });
+    }
+    if (serviceName !== null && !serviceName) {
+      return res.status(400).json({ message: "Service name is required." });
+    }
+    if (invoiceDate !== null && !/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate)) {
+      return res.status(400).json({ message: "Date must be YYYY-MM-DD." });
     }
 
     const branchId = req.branchAccess?.activeBranch?.id;
@@ -3286,24 +3297,46 @@ function createStaffPortalRouter({
         return res.status(404).json({ message: "Invoice not found." });
       }
       const row = current.rows[0];
+      const nextAmount = amount === null ? Number(row.amount) : amount;
       const nextPaid = amountPaid === null ? Number(row.amount_paid) : amountPaid;
+      if (nextPaid > nextAmount) {
+        return res.status(400).json({ message: "Paid amount cannot be greater than the service amount." });
+      }
+      const nextService = serviceName === null ? row.service_name : serviceName;
+      const nextDate = invoiceDate === null ? row.invoice_date : invoiceDate;
       let nextStatus = paymentStatus || row.payment_status;
       if (!paymentStatus) {
-        nextStatus = patientData.paymentStatus(row.amount, nextPaid);
+        nextStatus = patientData.paymentStatus(nextAmount, nextPaid);
       }
       const result = await db.query(
         `UPDATE staff_portal_invoices
-         SET amount_paid = $1,
-             payment_status = $2,
-             notes = COALESCE($3, notes),
+         SET service_name = $1,
+             amount = $2,
+             amount_paid = $3,
+             payment_status = $4,
+             invoice_date = $5,
+             notes = COALESCE($6, notes),
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $4
+         WHERE id = $7
          RETURNING *`,
-        [nextPaid, nextStatus, notes, invoiceId]
+        [nextService, nextAmount, nextPaid, nextStatus, nextDate, notes, invoiceId]
       );
+      const updated = mapInvoice(result.rows[0]);
+      writeAdminAudit(db, {
+        actorId: String(req.staff.id),
+        actorName: `${req.staff.first_name || ""} ${req.staff.last_name || ""}`.trim() || "Clinic Staff",
+        actorRole: "staff",
+        action: "Invoice Updated",
+        targetType: "staff_invoice",
+        targetId: String(updated.id),
+        targetLabel: updated.invoiceCode || updated.serviceName,
+        result: "success",
+        detail: `Service ${row.service_name} → ${updated.serviceName}. Amount ${row.amount} → ${updated.amount}. Paid ${row.amount_paid} → ${updated.amountPaid}. Status ${row.payment_status} → ${updated.paymentStatus}. Date ${row.invoice_date} → ${updated.invoiceDate}.`,
+        ipAddress: req.ip || null,
+      }).catch(() => {});
       return res.json({
         message: "Invoice updated successfully.",
-        invoice: mapInvoice(result.rows[0]),
+        invoice: updated,
       });
     } catch (error) {
       if (isMissingRelation(error)) {

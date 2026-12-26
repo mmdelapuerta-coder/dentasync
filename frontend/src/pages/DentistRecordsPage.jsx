@@ -10,6 +10,7 @@ import {
   HeartPulse,
   KeyRound,
   Plus,
+  Pencil,
   ScanLine,
   Search,
   Upload,
@@ -520,6 +521,10 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
   const [reviewReason, setReviewReason] = useState("");
   const [reviewingOutcome, setReviewingOutcome] = useState("");
   const [payments, setPayments] = useState([]);
+  const [editingPayment, setEditingPayment] = useState(null);
+  const [paymentForm, setPaymentForm] = useState(null);
+  const [paymentBusy, setPaymentBusy] = useState(false);
+  const [paymentError, setPaymentError] = useState("");
   const [xrays, setXrays] = useState([]);
   const [xrayBusy, setXrayBusy] = useState(false);
   const [uploadCategory, setUploadCategory] = useState("supporting");
@@ -668,6 +673,73 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
     }
     return response;
   }, []);
+
+  function openPaymentEditor(payment) {
+    setPaymentError("");
+    setEditingPayment(payment);
+    setPaymentForm({
+      serviceName: payment.serviceName || payment.invoiceCode || "",
+      amount: payment.amount ?? "",
+      amountPaid: payment.amountPaid ?? "",
+      paymentStatus: payment.paymentStatus || "pending",
+      invoiceDate: String(payment.invoiceDate || "").slice(0, 10),
+    });
+  }
+
+  function closePaymentEditor() {
+    if (paymentBusy) return;
+    setEditingPayment(null);
+    setPaymentForm(null);
+    setPaymentError("");
+  }
+
+  async function savePayment(event) {
+    event.preventDefault();
+    if (!editingPayment || !paymentForm || !detail?.patient?.id) return;
+    const amount = Number(paymentForm.amount);
+    const amountPaid = Number(paymentForm.amountPaid);
+    if (!Number.isFinite(amount) || amount < 0) {
+      setPaymentError("Amount must be zero or greater.");
+      return;
+    }
+    if (!Number.isFinite(amountPaid) || amountPaid < 0) {
+      setPaymentError("Paid amount must be zero or greater.");
+      return;
+    }
+    if (amountPaid > amount) {
+      setPaymentError("Paid amount cannot be greater than the service amount.");
+      return;
+    }
+    if (!String(paymentForm.serviceName || "").trim()) {
+      setPaymentError("Service name is required.");
+      return;
+    }
+    setPaymentBusy(true);
+    setPaymentError("");
+    try {
+      if (editingPayment.source === "treatment") {
+        const treatmentId = Number(String(editingPayment.id).replace(/^treatment-/, ""));
+        await api.updateStaffPatientTreatmentPayment(detail.patient.id, treatmentId, { amountPaid });
+        setSuccess("Paid amount updated.");
+      } else {
+        const response = await api.updateStaffInvoice(editingPayment.id, {
+          serviceName: paymentForm.serviceName.trim(),
+          amount,
+          amountPaid,
+          paymentStatus: paymentForm.paymentStatus,
+          invoiceDate: paymentForm.invoiceDate || undefined,
+        });
+        setSuccess(response.message || "Payment updated.");
+      }
+      await refreshPatientDetail(detail.patient.id, { silent: true });
+      setEditingPayment(null);
+      setPaymentForm(null);
+    } catch (saveError) {
+      setPaymentError(saveError.message || "Unable to update the payment.");
+    } finally {
+      setPaymentBusy(false);
+    }
+  }
 
   function closeDocumentPreview() {
     if (previewUrlRef.current) {
@@ -2421,6 +2493,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                         <th>Paid</th>
                         <th>Status</th>
                         <th>Date</th>
+                        <th>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2437,6 +2510,16 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                           <td data-label="Date">
                             {payment.invoiceDate ? formatDentistDate(payment.invoiceDate) : "—"}
                           </td>
+                          <td data-label="Actions">
+                            <button
+                              type="button"
+                              className="button button--secondary button--compact staff-record-payments__edit"
+                              onClick={() => openPaymentEditor(payment)}
+                            >
+                              <Pencil size={14} aria-hidden="true" />
+                              Edit
+                            </button>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -2446,6 +2529,87 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                 <p className="muted-copy staff-record-empty">No payment records for this patient.</p>
               )}
             </section>
+          ) : null}
+
+          {editingPayment && paymentForm ? (
+            <DentistModal
+              stacked
+              closeOnEscape
+              title="Edit payment"
+              onClose={closePaymentEditor}
+            >
+              <form className="staff-payment-editor" onSubmit={savePayment}>
+                {paymentError ? <p className="inline-alert inline-alert--error">{paymentError}</p> : null}
+                {editingPayment.source === "treatment" ? (
+                  <p className="muted-copy">
+                    This row comes from the clinical treatment. Staff can update the paid amount only.
+                  </p>
+                ) : null}
+                <label className="field">
+                  <span>Service</span>
+                  <input
+                    value={paymentForm.serviceName}
+                    disabled={editingPayment.source === "treatment"}
+                    onChange={(event) => setPaymentForm((current) => ({ ...current, serviceName: event.target.value }))}
+                  />
+                </label>
+                <div className="staff-payment-editor__grid">
+                  <label className="field">
+                    <span>Amount</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={paymentForm.amount}
+                      disabled={editingPayment.source === "treatment"}
+                      onChange={(event) => setPaymentForm((current) => ({ ...current, amount: event.target.value }))}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Paid</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={paymentForm.amountPaid}
+                      onChange={(event) => setPaymentForm((current) => ({ ...current, amountPaid: event.target.value }))}
+                    />
+                  </label>
+                </div>
+                <div className="staff-payment-editor__grid">
+                  <label className="field">
+                    <span>Status</span>
+                    <select
+                      value={paymentForm.paymentStatus}
+                      disabled={editingPayment.source === "treatment"}
+                      onChange={(event) => setPaymentForm((current) => ({ ...current, paymentStatus: event.target.value }))}
+                    >
+                      <option value="pending">Pending</option>
+                      <option value="partially_paid">Partially Paid</option>
+                      <option value="paid">Paid</option>
+                      <option value="cancelled">Cancelled</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Date</span>
+                    <input
+                      type="date"
+                      value={paymentForm.invoiceDate}
+                      disabled={editingPayment.source === "treatment"}
+                      onChange={(event) => setPaymentForm((current) => ({ ...current, invoiceDate: event.target.value }))}
+                    />
+                  </label>
+                </div>
+                <div className="staff-payment-editor__actions">
+                  <button type="button" className="button button--secondary" onClick={closePaymentEditor} disabled={paymentBusy}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="button button--primary" disabled={paymentBusy}>
+                    {paymentBusy ? "Saving…" : "Save Changes"}
+                  </button>
+                </div>
+              </form>
+            </DentistModal>
           ) : null}
 
         </div>
