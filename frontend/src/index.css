@@ -4205,18 +4205,33 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 }
 
 .dentist-medical-docs .data-table {
+  display: table;
   width: 100%;
   min-width: 0;
   table-layout: fixed;
   border-collapse: collapse;
 }
 
+.dentist-medical-docs .data-table thead {
+  display: table-header-group;
+}
+
+.dentist-medical-docs .data-table tbody {
+  display: table-row-group;
+}
+
+.dentist-medical-docs .data-table tr {
+  display: table-row;
+}
+
 .dentist-medical-docs .data-table th,
 .dentist-medical-docs .data-table td {
+  display: table-cell;
   overflow: hidden;
   vertical-align: middle;
-  padding: 0.7rem 0.75rem;
+  padding: 0.75rem 0.7rem;
   border-top: 1px solid var(--border);
+  text-overflow: ellipsis;
 }
 
 .dentist-medical-docs .data-table th {
@@ -4225,17 +4240,22 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   background: var(--surface-muted);
   font-size: 0.62rem;
   font-weight: 800;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
-  white-space: nowrap;
+  white-space: normal;
+  line-height: 1.25;
 }
 
-.dentist-medical-docs .data-table th:nth-child(1) { width: 26%; }
-.dentist-medical-docs .data-table th:nth-child(2) { width: 14%; }
-.dentist-medical-docs .data-table th:nth-child(3) { width: 12%; }
-.dentist-medical-docs .data-table th:nth-child(4) { width: 14%; }
-.dentist-medical-docs .data-table th:nth-child(5) { width: 16%; }
-.dentist-medical-docs .data-table th:nth-child(6) { width: 18%; }
+.dentist-medical-docs .data-table th:nth-child(1) { width: 24%; }
+.dentist-medical-docs .data-table th:nth-child(2) { width: 11%; }
+.dentist-medical-docs .data-table th:nth-child(3) { width: 16%; }
+.dentist-medical-docs .data-table th:nth-child(4) { width: 16%; }
+.dentist-medical-docs .data-table th:nth-child(5) { width: 15%; }
+.dentist-medical-docs .data-table th:nth-child(6) { width: 18%; text-align: right; }
+
+.dentist-medical-docs .data-table td[data-label="Actions"] {
+  text-align: right;
+}
 
 .dentist-xray-file__name {
   display: block;
@@ -4291,7 +4311,8 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 }
 
 .dentist-medical-docs .data-table td[data-label="Actions"] {
-  min-width: 12.5rem;
+  min-width: 0;
+  text-align: right;
 }
 
 .dental-docs-actions--preview {
