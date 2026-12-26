@@ -4244,6 +4244,35 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   white-space: nowrap;
 }
 
+/* Table rows must not inherit the old card flex layout. */
+.dentist-medical-docs .data-table tr.dentist-xray-file {
+  display: table-row;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  justify-content: initial;
+  gap: 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.dentist-medical-docs .data-table td[data-label="Actions"] {
+  min-width: 0;
+  overflow: visible;
+}
+
+.dentist-medical-docs .dental-docs-actions {
+  flex-wrap: nowrap;
+}
+
+.dentist-medical-docs .dental-docs-actions .button {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: 0.55rem;
+}
+
 .dental-docs-actions {
   display: flex;
   flex-wrap: wrap;
