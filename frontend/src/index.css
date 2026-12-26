@@ -3767,7 +3767,21 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
-  overflow-x: auto;
+  overflow: visible;
+  padding: 1.25rem 1.35rem 1.3rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  background: var(--surface-solid);
+  box-shadow: 0 10px 28px rgba(91, 42, 134, 0.08);
+}
+
+.staff-record-payments .card-heading {
+  margin-bottom: 0.85rem;
+}
+
+.staff-record-payments .card-heading h2 {
+  margin: 0.1rem 0 0;
+  font-size: 1.35rem;
 }
 
 .dentist-xray-section {
@@ -3909,9 +3923,11 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 }
 
 .staff-record-payments__table {
+  display: table;
   width: 100%;
   min-width: 0;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   table-layout: fixed;
 }
 
@@ -3919,27 +3935,41 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   width: 100%;
   overflow-x: auto;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 16px;
   background: #fff;
 }
 
+.staff-record-payments__table thead { display: table-header-group; }
+.staff-record-payments__table tbody { display: table-row-group; }
+.staff-record-payments__table tr { display: table-row; }
+
 .staff-record-payments__table th,
 .staff-record-payments__table td {
-  padding: 0.75rem 1rem;
-  border-top: 1px solid var(--border);
+  display: table-cell;
+  padding: 0.95rem 1.15rem;
+  border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.staff-record-payments__table tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .staff-record-payments__table th {
-  border-top: 0;
-  color: var(--text-muted);
-  background: var(--surface-muted);
-  font-size: 0.62rem;
+  background: var(--amethyst-100);
+  color: var(--amethyst-800);
+  font-size: 0.68rem;
   font-weight: 800;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   white-space: nowrap;
+}
+
+.staff-record-payments__table td {
+  font-size: 0.9rem;
 }
 
 .staff-record-payments__table td:nth-child(2),
@@ -3955,6 +3985,31 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 .staff-record-payments__table th:nth-child(3) { width: 16%; }
 .staff-record-payments__table th:nth-child(4) { width: 16%; }
 .staff-record-payments__table th:nth-child(5) { width: 18%; }
+
+.staff-record-payments__table tbody tr {
+  transition: background 0.15s ease;
+}
+
+.staff-record-payments__table tbody tr:hover {
+  background: rgba(240, 233, 251, 0.55);
+}
+
+.staff-record-payments .staff-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 750;
+  line-height: 1.3;
+}
+
+.staff-record-payments .staff-status--pending,
+.staff-record-payments .staff-status--waiting,
+.staff-record-payments .staff-status--partially_paid {
+  color: #8a5a00;
+  background: #fff4d6;
+}
 
 @media (max-width: 720px) {
   .staff-record-payments .table-wrap { overflow: visible; border: 0; }
