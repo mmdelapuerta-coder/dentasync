@@ -5,7 +5,7 @@ const path = require("path");
 const multer = require("multer");
 const medicalDocuments = require("../services/medicalDocuments");
 const clinicalDocuments = require("../services/clinicalDocuments");
-const { rememberFromFile } = require("../services/clinicUploadBlobs");
+const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
 const { writeAdminAudit } = require("../services/adminAudit");
 
 function attachClinicalDocumentRoutes(router, {
@@ -235,9 +235,15 @@ function attachClinicalDocumentRoutes(router, {
       const visible = filterDocuments(result.rows || [], opened);
       if (!visible.length) return res.status(404).json({ message: "Document not found." });
       const document = visible[0];
-      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, document.stored_name);
-      if (!filePath || !fs.existsSync(filePath)) {
-        return res.status(404).json({ message: "Document file is unavailable." });
+      const resolved = await resolveStoredDocument(db, {
+        uploadDirectory,
+        storedName: document.stored_name,
+      });
+      if (!resolved) {
+        return res.status(404).json({
+          message: "File missing, please re-upload.",
+          code: "FILE_MISSING",
+        });
       }
       const safeName = clinicalDocuments.sanitizeOriginalName(document.original_name);
       const mime = clinicalDocuments.ALLOWED_MIME.has(String(document.mime_type || "").toLowerCase())
@@ -250,7 +256,8 @@ function attachClinicalDocumentRoutes(router, {
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("Content-Type", mime);
       res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${safeName}"`);
-      return res.sendFile(filePath);
+      if (resolved.filePath) return res.sendFile(resolved.filePath);
+      return res.send(resolved.buffer);
     } catch (error) {
       return sendOpenedError(res, error, "Unable to download the dental document.");
     }
@@ -330,5 +337,68 @@ function attachClinicalDocumentRoutes(router, {
     }
   });
 }
+
+  router.post("/patients/:id/dental-documents/:documentId/replace", acceptUpload, async (req, res) => {
+    const file = req.file || null;
+    const recordId = parseRecordId(req, res);
+    if (!recordId) {
+      if (file?.path) fs.unlink(file.path, () => {});
+      return undefined;
+    }
+    if (!file) return res.status(400).json({ message: "Choose a PDF, JPG, PNG, or WEBP file to replace this document." });
+    try {
+      const opened = await openRecord(req, recordId);
+      const linkedUserId = opened.detail.record.linkedUserId;
+      const ownerSql = linkedUserId ? "user_id = $2" : "record_id = $2";
+      const ownerValue = linkedUserId ? String(linkedUserId) : recordId;
+      const current = await db.query(
+        `SELECT id, stored_name, original_name
+         FROM patient_portal_documents
+         WHERE id = $1 AND ${ownerSql} AND document_type = ANY($3::text[])
+         LIMIT 1`,
+        [req.params.documentId, ownerValue, clinicalDocuments.DENTAL_DOCUMENT_TYPES]
+      );
+      if (!current.rows.length) {
+        fs.unlink(file.path, () => {});
+        return res.status(404).json({ message: "Document not found." });
+      }
+      const originalName = clinicalDocuments.sanitizeOriginalName(file.originalname, current.rows[0].original_name);
+      await db.query(
+        `UPDATE patient_portal_documents
+         SET stored_name = $1,
+             original_name = $2,
+             mime_type = $3,
+             byte_size = $4,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $5 AND ${ownerSql}`,
+        [file.filename, originalName, file.mimetype, file.size, req.params.documentId, ownerValue]
+      ).catch(async (error) => {
+        if (error.code !== "42703") throw error;
+        await db.query(
+          `UPDATE patient_portal_documents
+           SET stored_name = $1, original_name = $2, mime_type = $3, byte_size = $4
+           WHERE id = $5 AND ${ownerSql}`,
+          [file.filename, originalName, file.mimetype, file.size, req.params.documentId, ownerValue]
+        );
+      });
+      await rememberFromFile(db, {
+        relativePath: `uploads/patient-portal/${file.filename}`,
+        filePath: file.path,
+      }).catch(() => {});
+      return res.json({
+        message: "Document file replaced. History and retention dates were kept.",
+        document: {
+          id: req.params.documentId,
+          filename: originalName,
+          name: originalName,
+          mimeType: file.mimetype,
+          size: file.size,
+        },
+      });
+    } catch (error) {
+      if (file?.path) fs.unlink(file.path, () => {});
+      return sendOpenedError(res, error, "Unable to replace the document file.");
+    }
+  });
 
 module.exports = { attachClinicalDocumentRoutes };

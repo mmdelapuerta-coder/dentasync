@@ -470,6 +470,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
     payments: isStaff ? api.getStaffPatientPayments : null,
     listXrays: isStaff ? api.getStaffXrays : api.getDentistPatientXrays,
     uploadDocument: isStaff ? api.uploadStaffDentalDocument : api.uploadDentistDentalDocument,
+    replaceDocument: isStaff ? api.replaceStaffDentalDocument : api.replaceDentistDentalDocument,
     viewXray: isStaff ? api.viewStaffXray : api.viewStaffDentalDocument,
     downloadXray: isStaff ? api.downloadStaffXray : api.downloadStaffDentalDocument,
   };
@@ -755,6 +756,22 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
       await refreshPatientDetail(detail.patient.id, { silent: true });
     } catch (uploadError) {
       setError(uploadError.message);
+    } finally {
+      setXrayBusy(false);
+    }
+  }
+
+  async function replaceDentalDocument(document, file) {
+    if (!file || !detail?.patient?.id || !recordsApi.replaceDocument) return;
+    setXrayBusy(true);
+    setError("");
+    try {
+      const response = await recordsApi.replaceDocument(detail.patient.id, document.id, file);
+      setSuccess(response.message || "Document file replaced.");
+      closeDocumentPreview();
+      await refreshPatientDetail(detail.patient.id, { silent: true });
+    } catch (replaceError) {
+      setError(replaceError.message);
     } finally {
       setXrayBusy(false);
     }
@@ -2259,7 +2276,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                         {medicalDocuments.map((document) => (
                           <tr key={document.id} className="dentist-xray-file">
                             <td data-label="File name">
-                              <strong className="dentist-xray-file__name">{document.filename || document.name || "Uploaded file"}</strong>
+                              <strong className="dentist-xray-file__name" title={document.filename || document.name || "Uploaded file"}>{document.filename || document.name || "Uploaded file"}</strong>
                             </td>
                             <td data-label="Type">{document.category || xrayFileType(document) || "Supporting Document"}</td>
                             <td data-label="Source">{documentSourceBadge(document)}</td>
@@ -2482,6 +2499,7 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
           error={documentPreview.error}
           onClose={closeDocumentPreview}
           onDownload={() => downloadDentalDocument(documentPreview.document)}
+          onReplace={replaceDentalDocument}
         />
       ) : null}
 

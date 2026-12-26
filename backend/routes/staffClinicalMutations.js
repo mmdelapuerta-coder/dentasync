@@ -8,7 +8,7 @@ const clinicalPatients = require("../services/clinicalPatients");
 const patientData = require("../services/patientData");
 const recordAccess = require("../services/recordAccess");
 const medicalDocuments = require("../services/medicalDocuments");
-const { rememberFromFile } = require("../services/clinicUploadBlobs");
+const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
 const { writeAdminAudit } = require("../services/adminAudit");
 const { isReviewableQueueStatus } = require("../services/queueStatuses");
 const { finalizeNeedsReviewVisit } = require("../services/queueDayClosure");
@@ -702,10 +702,14 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord, 
       if (origin != null && origin !== "" && String(origin) !== String(opened.branchId)) {
         return res.status(404).json({ message: "Document not found." });
       }
-      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, document.stored_name);
-      if (!filePath || !fs.existsSync(filePath)) {
-        return res.status(404).json({ message: "Document file is unavailable." });
+      const resolved = await resolveStoredDocument(db, {
+        uploadDirectory,
+        storedName: document.stored_name,
+      });
+      if (!resolved) {
+        return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
       }
+      const filePath = resolved.filePath;
       const safeName = String(document.original_name || "x-ray").replace(/[\r\n"]/g, "");
       const mime = XRAY_UPLOAD_TYPES.has(String(document.mime_type || "").toLowerCase())
         ? document.mime_type
@@ -717,7 +721,9 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord, 
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("Content-Type", mime);
       res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${safeName}"`);
-      return res.sendFile(filePath);
+      if (filePath) return res.sendFile(filePath);
+      if (resolved?.buffer) return res.send(resolved.buffer);
+      return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
     } catch (error) {
       if (error.status) return res.status(error.status).json({ message: error.message });
       return res.status(500).json({ message: "Unable to download the x-ray." });
@@ -758,10 +764,14 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord, 
       if (origin != null && origin !== "" && String(origin) !== String(opened.branchId)) {
         return res.status(404).json({ message: "Document not found." });
       }
-      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, document.stored_name);
-      if (!filePath || !fs.existsSync(filePath)) {
-        return res.status(404).json({ message: "Document file is unavailable." });
+      const resolved = await resolveStoredDocument(db, {
+        uploadDirectory,
+        storedName: document.stored_name,
+      });
+      if (!resolved) {
+        return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
       }
+      const filePath = resolved.filePath;
       const safeName = String(document.original_name || "dental-document").replace(/[\r\n"]/g, "");
       const mime = medicalDocuments.ALLOWED_MIME.has(String(document.mime_type || "").toLowerCase())
         ? document.mime_type
@@ -773,7 +783,9 @@ function attachStaffClinicalMutations(router, { db, requireStaffEligibleRecord, 
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("Content-Type", mime);
       res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${safeName}"`);
-      return res.sendFile(filePath);
+      if (filePath) return res.sendFile(filePath);
+      if (resolved?.buffer) return res.send(resolved.buffer);
+      return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
     } catch (error) {
       if (error.status) return res.status(error.status).json({ message: error.message });
       return res.status(500).json({ message: "Unable to download the medical document." });

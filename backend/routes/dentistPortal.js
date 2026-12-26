@@ -6,6 +6,7 @@ const path = require("path");
 const bcrypt = require("bcrypt");
 const express = require("express");
 const medicalDocuments = require("../services/medicalDocuments");
+const { resolveStoredDocument } = require("../services/clinicUploadBlobs");
 const clinicalPatients = require("../services/clinicalPatients");
 const branchAccess = require("../services/branchAccess");
 const { visibleNotificationSql } = require("../services/branchNotificationScope");
@@ -2691,10 +2692,14 @@ function createDentistPortalRouter({
       }
 
       const document = result.rows[0];
-      const filePath = medicalDocuments.resolveStoredPath(uploadDirectory, document.stored_name);
-      if (!filePath || !fs.existsSync(filePath)) {
-        return res.status(404).json({ message: "Document file is unavailable." });
+      const resolved = await resolveStoredDocument(db, {
+        uploadDirectory,
+        storedName: document.stored_name,
+      });
+      if (!resolved) {
+        return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
       }
+      const filePath = resolved.filePath;
 
       const safeName = String(document.original_name || "dental-document").replace(/[\r\n"]/g, "");
       const mime = medicalDocuments.ALLOWED_MIME.has(String(document.mime_type || "").toLowerCase())
@@ -2707,7 +2712,9 @@ function createDentistPortalRouter({
       res.setHeader("Cache-Control", "private, no-store");
       res.setHeader("Content-Type", mime);
       res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${safeName}"`);
-      return res.sendFile(filePath);
+      if (filePath) return res.sendFile(filePath);
+      if (resolved?.buffer) return res.send(resolved.buffer);
+      return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
     } catch (error) {
       if (error.status) return sendAccessError(res, error, "Unable to download the medical document.");
       console.error("Dentist medical document download error:", error.message);

@@ -3909,7 +3909,77 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 }
 
 .staff-record-payments__table {
+  width: 100%;
   min-width: 0;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.staff-record-payments .table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #fff;
+}
+
+.staff-record-payments__table th,
+.staff-record-payments__table td {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.staff-record-payments__table th {
+  border-top: 0;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.staff-record-payments__table td:nth-child(2),
+.staff-record-payments__table td:nth-child(3),
+.staff-record-payments__table th:nth-child(2),
+.staff-record-payments__table th:nth-child(3) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.staff-record-payments__table th:nth-child(1) { width: 34%; }
+.staff-record-payments__table th:nth-child(2),
+.staff-record-payments__table th:nth-child(3) { width: 16%; }
+.staff-record-payments__table th:nth-child(4) { width: 16%; }
+.staff-record-payments__table th:nth-child(5) { width: 18%; }
+
+@media (max-width: 720px) {
+  .staff-record-payments .table-wrap { overflow: visible; border: 0; }
+  .staff-record-payments__table,
+  .staff-record-payments__table tbody { display: block; width: 100%; }
+  .staff-record-payments__table thead { display: none; }
+  .staff-record-payments__table tr {
+    display: grid;
+    gap: 0.35rem;
+    padding: 0.8rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .staff-record-payments__table td {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr);
+    border: 0;
+    padding: 0;
+    text-align: left;
+  }
+  .staff-record-payments__table td::before {
+    content: attr(data-label);
+    color: var(--text-muted);
+    font-size: 0.62rem;
+    font-weight: 650;
+  }
 }
 
 @media (max-width: 720px) {
@@ -4129,17 +4199,49 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 .dentist-medical-docs .table-wrap {
   overflow-x: auto;
   max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #fff;
 }
 
 .dentist-medical-docs .data-table {
   width: 100%;
   min-width: 0;
+  table-layout: fixed;
+  border-collapse: collapse;
 }
 
 .dentist-medical-docs .data-table th,
 .dentist-medical-docs .data-table td {
-  overflow-wrap: anywhere;
-  vertical-align: top;
+  overflow: hidden;
+  vertical-align: middle;
+  padding: 0.7rem 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.dentist-medical-docs .data-table th {
+  border-top: 0;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.dentist-medical-docs .data-table th:nth-child(1) { width: 26%; }
+.dentist-medical-docs .data-table th:nth-child(2) { width: 14%; }
+.dentist-medical-docs .data-table th:nth-child(3) { width: 12%; }
+.dentist-medical-docs .data-table th:nth-child(4) { width: 14%; }
+.dentist-medical-docs .data-table th:nth-child(5) { width: 16%; }
+.dentist-medical-docs .data-table th:nth-child(6) { width: 18%; }
+
+.dentist-xray-file__name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dental-docs-actions {

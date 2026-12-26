@@ -8,7 +8,7 @@ const patientData = require("../services/patientData");
 const express = require("express");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
-const { rememberFromFile } = require("../services/clinicUploadBlobs");
+const { rememberFromFile, resolveStoredDocument } = require("../services/clinicUploadBlobs");
 const { accessTokenPayload, updatePasswordHash } = require("../services/sessionRevocation");
 const { linkClinicalRecordsToUser, listTreatmentsForVisit } = require("../services/clinicalPatients");
 const {
@@ -2197,12 +2197,17 @@ function createPatientPortalRouter({
       }
 
       const document = result.rows[0];
-      const filePath = path.resolve(uploadDirectory, document.stored_name);
-      if (path.dirname(filePath) !== path.resolve(uploadDirectory) || !fs.existsSync(filePath)) {
-        return res.status(404).json({ message: "Document file is unavailable." });
+      const resolved = await resolveStoredDocument(db, {
+        uploadDirectory,
+        storedName: document.stored_name,
+      });
+      if (!resolved) {
+        return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
       }
-
-      return res.download(filePath, document.original_name);
+      if (resolved.filePath) return res.download(resolved.filePath, document.original_name);
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader("Content-Disposition", `attachment; filename="${String(document.original_name || "document").replace(/[\r\n"]/g, "")}"`);
+      return res.send(resolved.buffer);
     } catch (error) {
       console.error("Document download error:", error.message);
       return res.status(500).json({ message: "Unable to download document." });
@@ -2223,12 +2228,17 @@ function createPatientPortalRouter({
       }
 
       const document = result.rows[0];
-      const filePath = path.resolve(uploadDirectory, document.stored_name);
-      if (path.dirname(filePath) !== path.resolve(uploadDirectory) || !fs.existsSync(filePath)) {
-        return res.status(404).json({ message: "Document file is unavailable." });
+      const resolved = await resolveStoredDocument(db, {
+        uploadDirectory,
+        storedName: document.stored_name,
+      });
+      if (!resolved) {
+        return res.status(404).json({ message: "File missing, please re-upload.", code: "FILE_MISSING" });
       }
-
-      return res.download(filePath, document.original_name);
+      if (resolved.filePath) return res.download(resolved.filePath, document.original_name);
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader("Content-Disposition", `attachment; filename="${String(document.original_name || "document").replace(/[\r\n"]/g, "")}"`);
+      return res.send(resolved.buffer);
     } catch (error) {
       console.error("Patient document download error:", error.message);
       return res.status(500).json({ message: "Unable to download document." });

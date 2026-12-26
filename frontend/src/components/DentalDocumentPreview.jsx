@@ -8,10 +8,11 @@ function previewKind(mimeType, filename) {
     return "image";
   }
   if (mime.includes("png") || name.endsWith(".png")) return "image";
+  if (mime.includes("webp") || name.endsWith(".webp")) return "image";
   return null;
 }
 
-export function DentalDocumentPreview({ document, objectUrl, error, onClose, onDownload }) {
+export function DentalDocumentPreview({ document, objectUrl, error, onClose, onDownload, onReplace }) {
   if (!document) return null;
   const kind = previewKind(document.mimeType, document.filename || document.name);
   const title = document.name || document.filename || "Dental document";
@@ -27,7 +28,9 @@ export function DentalDocumentPreview({ document, objectUrl, error, onClose, onD
     >
       {error ? (
         <p className="inline-alert inline-alert--error" role="alert">
-          {error}
+          {/unavailable|missing|re-upload/i.test(error)
+            ? "File missing, please re-upload."
+            : error}
         </p>
       ) : null}
       {!error && kind === "image" && objectUrl ? (
@@ -52,6 +55,21 @@ export function DentalDocumentPreview({ document, objectUrl, error, onClose, onD
         <button type="button" className="button button--secondary" onClick={onDownload}>
           Download
         </button>
+        {error && onReplace ? (
+          <label className="button button--primary">
+            Replace file
+            <input
+              type="file"
+              accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) onReplace(document, file);
+              }}
+            />
+          </label>
+        ) : null}
       </div>
     </DentistModal>
   );

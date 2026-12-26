@@ -387,6 +387,14 @@ export const api = {
       `/staff/patients/${patientId}/dental-documents/${document.id}/download`,
       document.filename || document.name || "dental-document"
     ),
+  replaceStaffDentalDocument: (patientId, documentId, file) => {
+    const body = new FormData();
+    body.append("file", file);
+    return request(`/staff/patients/${patientId}/dental-documents/${documentId}/replace`, {
+      method: "POST",
+      body,
+    });
+  },
   reviewStaffDocumentRetention: (patientId, documentId, action) =>
     request(`/staff/patients/${patientId}/dental-documents/${documentId}/retention`, {
       method: "PATCH",
@@ -527,6 +535,14 @@ export const api = {
       `/dentist/patients/${patientId}/dental-documents/${document.id}/download`,
       document.filename || document.name || "dental-document"
     ),
+  replaceDentistDentalDocument: (patientId, documentId, file) => {
+    const body = new FormData();
+    body.append("file", file);
+    return request(`/dentist/patients/${patientId}/dental-documents/${documentId}/replace`, {
+      method: "POST",
+      body,
+    });
+  },
   reviewDentistDocumentRetention: (patientId, documentId, action) =>
     request(`/dentist/patients/${patientId}/dental-documents/${documentId}/retention`, {
       method: "PATCH",
