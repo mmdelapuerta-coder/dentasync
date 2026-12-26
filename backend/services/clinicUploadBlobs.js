@@ -133,7 +133,7 @@ async function resolveStoredDocument(db, { uploadDirectory, storedName }) {
   if (blob.key !== normalized) {
     await rememberBlob(db, { relativePath: normalized, buffer: blob.buffer }).catch(() => {});
   }
-  return { filePath: fs.existsSync(filePath) ? filePath : null, buffer: blob.buffer, source: "blob" };
+  return { filePath: filePath && fs.existsSync(filePath) ? filePath : null, buffer: blob.buffer, source: "blob" };
 }
 
 function relativeFromAbs(cwd, absPath) {

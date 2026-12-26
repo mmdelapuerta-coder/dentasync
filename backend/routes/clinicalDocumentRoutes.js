@@ -336,7 +336,6 @@ function attachClinicalDocumentRoutes(router, {
       return sendOpenedError(res, error, "Unable to update document retention.");
     }
   });
-}
 
   router.post("/patients/:id/dental-documents/:documentId/replace", acceptUpload, async (req, res) => {
     const file = req.file || null;
@@ -400,5 +399,8 @@ function attachClinicalDocumentRoutes(router, {
       return sendOpenedError(res, error, "Unable to replace the document file.");
     }
   });
+
+}
+
 
 module.exports = { attachClinicalDocumentRoutes };
