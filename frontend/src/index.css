@@ -3738,7 +3738,7 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 }
 
 .uploaded-files-folder {
-  width: min(100%, calc(100vw - 1.5rem));
+  width: 100%;
   max-width: 100%;
   box-sizing: border-box;
 }
@@ -3764,10 +3764,10 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
 
 .dentist-xray-section,
 .staff-record-payments {
-  width: min(100%, calc(100vw - 1.5rem));
+  width: 100%;
   max-width: 100%;
   box-sizing: border-box;
-  overflow-x: hidden;
+  overflow-x: auto;
 }
 
 .dentist-xray-section {
@@ -4342,6 +4342,81 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   background: #fff;
 }
 
+.dental-docs-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #fff;
+}
+
+.dental-docs-table {
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.dental-docs-table thead { display: table-header-group; }
+.dental-docs-table tbody { display: table-row-group; }
+.dental-docs-table tr { display: table-row; }
+
+.dental-docs-table th,
+.dental-docs-table td {
+  display: table-cell;
+  padding: 0.75rem 0.7rem;
+  border-top: 1px solid var(--border);
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dental-docs-table th {
+  border-top: 0;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1.25;
+  white-space: normal;
+}
+
+.dental-docs-table th:nth-child(1),
+.dental-docs-table td:nth-child(1) { width: 24%; }
+.dental-docs-table th:nth-child(2),
+.dental-docs-table td:nth-child(2) { width: 12%; }
+.dental-docs-table th:nth-child(3),
+.dental-docs-table td:nth-child(3) { width: 16%; }
+.dental-docs-table th:nth-child(4),
+.dental-docs-table td:nth-child(4) { width: 16%; }
+.dental-docs-table th:nth-child(5),
+.dental-docs-table td:nth-child(5) { width: 16%; }
+.dental-docs-table th:nth-child(6),
+.dental-docs-table td:nth-child(6) { width: 16%; text-align: right; }
+
+.dental-docs-table__name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dental-docs-table .dental-docs-actions {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+
+.dental-docs-table .dental-docs-actions .button {
+  width: auto;
+  min-height: 32px;
+  padding-inline: 0.7rem;
+}
+
 @media (max-width: 720px) {
   .dentist-patient-record-page {
     padding-bottom: calc(7.75rem + env(safe-area-inset-bottom, 0px));
@@ -4350,6 +4425,36 @@ html[data-theme="dark"] .portal-shell[data-theme="dark"] ~ .tooth-loader .tooth-
   .uploaded-files-folder.is-open {
     padding-bottom: 0.35rem;
   }
+
+  .dental-docs-table-wrap { overflow: visible; border: 0; }
+  .dental-docs-table,
+  .dental-docs-table tbody { display: block; width: 100%; }
+  .dental-docs-table thead { display: none; }
+  .dental-docs-table tr {
+    display: grid;
+    gap: 0.35rem;
+    padding: 0.8rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .dental-docs-table th,
+  .dental-docs-table td {
+    display: grid;
+    grid-template-columns: 7rem minmax(0, 1fr);
+    width: auto;
+    border: 0;
+    padding: 0;
+    text-align: left;
+  }
+  .dental-docs-table td::before {
+    content: attr(data-label);
+    color: var(--text-muted);
+    font-size: 0.62rem;
+    font-weight: 650;
+  }
+  .dental-docs-table td[data-label="Actions"] { grid-template-columns: 1fr; }
+  .dental-docs-table td[data-label="Actions"]::before { display: none; }
+  .dental-docs-table .dental-docs-actions { width: 100%; }
+  .dental-docs-table .dental-docs-actions .button { flex: 1; }
 
   .dentist-medical-docs .data-table tr:last-child {
     padding-bottom: 5.25rem;

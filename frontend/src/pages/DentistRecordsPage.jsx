@@ -2260,8 +2260,8 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                   </button>
                 </div>
                 {medicalDocuments.length ? (
-                  <div className="table-wrap">
-                    <table className="data-table dentist-xray-list">
+                  <div className="dental-docs-table-wrap">
+                    <table className="dental-docs-table">
                       <thead>
                         <tr>
                           <th>File name</th>
@@ -2274,9 +2274,9 @@ export function DentistRecordsPage({ variant = "dentist" } = {}) {
                       </thead>
                       <tbody>
                         {medicalDocuments.map((document) => (
-                          <tr key={document.id} className="dentist-xray-file">
+                          <tr key={document.id}>
                             <td data-label="File name">
-                              <strong className="dentist-xray-file__name" title={document.filename || document.name || "Uploaded file"}>{document.filename || document.name || "Uploaded file"}</strong>
+                              <strong className="dental-docs-table__name" title={document.filename || document.name || "Uploaded file"}>{document.filename || document.name || "Uploaded file"}</strong>
                             </td>
                             <td data-label="Type">{document.category || xrayFileType(document) || "Supporting Document"}</td>
                             <td data-label="Source">{documentSourceBadge(document)}</td>
